@@ -14,6 +14,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
+
 import io.github.kensuke1984.kibrary.Environment;
 import io.github.kensuke1984.kibrary.util.FileAid;
 import io.github.kensuke1984.kibrary.util.GadgetAid;
@@ -68,7 +69,7 @@ public final class GlobalCMTCatalog {
             // download default catalog if it does not already exist; otherwise, skip download
             if (!Files.exists(defaultPath)) {
                 System.err.println("Downloading default catalog ...");
-                FileAid.download(new URL("https://bit.ly/3bl0Ly9"), defaultPath, false);
+                FileAid.download(new URL("https://github.com/kensuke1984/Kibrary/releases/download/latest/globalcmt.catalog"), defaultPath, false);
             }
 
             //~set symbolic link~//
