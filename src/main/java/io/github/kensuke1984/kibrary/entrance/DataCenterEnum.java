@@ -83,6 +83,17 @@ enum DataCenterEnum {
         }
     }
 
+    /**
+     * Checks whether data downloads from this data center need authentication by {@link EarthScopeTokenManager}.
+     * @return (boolean) Whether authentication is needed.
+     *
+     * @since 2026/10/19
+     * @author AI by otsuru
+     */
+    boolean requiresAuthentication() {
+        return this == EarthScope;
+    }
+
     String getDataSelectUrl() {
         return dataSelectUrl;
     }

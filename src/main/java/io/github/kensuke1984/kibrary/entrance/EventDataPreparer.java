@@ -15,6 +15,7 @@ import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import io.github.kensuke1984.kibrary.external.ExternalProcess;
 import io.github.kensuke1984.kibrary.external.SAC;
@@ -53,6 +54,14 @@ class EventDataPreparer {
      * or downsampled.
      */
     private static final double DELTA = 0.05;
+    /**
+     * Maximum number of redirects to follow in downloads that require authentication.
+     */
+    private static final int MAX_REDIRECTS = 5;
+    /**
+     * Whether a warning has already been shown for downloading without authentication.
+     */
+    private static boolean noTokenWarned = false;
 
     /**
      * The event folder to download in
@@ -117,6 +126,9 @@ class EventDataPreparer {
                     // if any file was downloaded, status will be 1
                     if (downloadStatus < 1) downloadStatus = 1;
                 }
+            } catch (EarthScopeAuthenticationException e) {
+                // authentication failures will not be solved by moving on, so do not suppress them
+                throw e;
             } catch (IOException e) {
                 // if any of the downloads failed, status will be 99
                 // suppress exceptions for files that failed, and move on to the next file
@@ -139,7 +151,7 @@ class EventDataPreparer {
         //followingRedirects(url);
 
         System.err.print(" ~ Downloading mseed file from " + dataCenterCode + "...");
-        try (InputStream inputStream = url.openStream()) {
+        try (InputStream inputStream = dataCenterCode.requiresAuthentication() ? openStreamWithAuthentication(url) : url.openStream()) {
             double sizeMiB = (double) Files.copy(inputStream, mseedPath, StandardCopyOption.REPLACE_EXISTING) / 1024 / 1024;
             System.err.println("\r ~ Downloaded from " + dataCenterCode + " : " + MathAid.roundToString(sizeMiB, 3) + " MiB  "
                     + DateTimeFormatter.ofPattern("<yyyy/MM/dd HH:mm:ss>").format(LocalDateTime.now()));
@@ -153,6 +165,14 @@ class EventDataPreparer {
             Files.write(infPath, lines, StandardCharsets.UTF_8, StandardOpenOption.CREATE);
             return false;
 
+        } catch (EarthScopeAuthenticationException e) {
+            // print message (without stack trace) and rethrow
+            System.err.println("\r!!! Authentication with " + dataCenterCode + " failed: " + e.getMessage());
+
+            Files.deleteIfExists(mseedPath);
+
+            throw e;
+
         } catch (IOException e) {
             // print exceptions and rethrow
             System.err.println("\r!!! Download from " + dataCenterCode + " failed, skipping.");
@@ -162,6 +182,115 @@ class EventDataPreparer {
 
             throw e;
         }
+    }
+
+    /**
+     * Opens a stream for downloading data from a data center that requires authentication (i.e., EarthScope).
+     * The access token is attached only to HTTPS URLs of EarthScope, including those reached by redirects.
+     * When the access token is rejected (HTTP 401), it is refreshed and the request is retried once.
+     * If the refresh token is not set, the request is made without authentication.
+     * @param url (URL) URL of the request.
+     * @return (InputStream) Stream of the response body.
+     * @throws FileNotFoundException if there is no available data (HTTP 204, 404).
+     * @throws EarthScopeAuthenticationException if authentication with EarthScope fails.
+     * @throws IOException if the request fails due to other reasons.
+     *
+     * @since 2026/10/19
+     * @author AI by otsuru
+     */
+    private static InputStream openStreamWithAuthentication(URL url) throws IOException {
+        boolean useToken = EarthScopeTokenManager.isConfigured();
+        if (!useToken && !noTokenWarned) {
+            System.err.println("\r ! Environment variable " + EarthScopeTokenManager.REFRESH_TOKEN_ENV
+                    + " is not set; downloading without authentication.");
+            noTokenWarned = true;
+        }
+
+        HttpURLConnection connection = connectFollowingRedirects(url, useToken ? EarthScopeTokenManager.getAccessToken() : null);
+        // if the access token is rejected, refresh it and retry once
+        if (useToken && isRejectedByEarthScope(connection)) {
+            connection.disconnect();
+            EarthScopeTokenManager.invalidate();
+            connection = connectFollowingRedirects(url, EarthScopeTokenManager.getAccessToken());
+        }
+
+        int code = connection.getResponseCode();
+        String host = connection.getURL().getHost();
+        if (isRejectedByEarthScope(connection)) {
+            connection.disconnect();
+            if (useToken) throw new EarthScopeAuthenticationException("EarthScope rejected the access token (HTTP 401).");
+            else throw new EarthScopeAuthenticationException("EarthScope requires authentication (HTTP 401). Set environment variable "
+                    + EarthScopeTokenManager.REFRESH_TOKEN_ENV + ".");
+        }
+
+        switch (code) {
+        case HttpURLConnection.HTTP_OK:
+            // do not save error pages (such as login pages) as data
+            String contentType = connection.getContentType();
+            if (contentType != null && contentType.toLowerCase(Locale.ROOT).startsWith("text/html")) {
+                connection.disconnect();
+                throw new IOException("Unexpected HTML response from " + host + ".");
+            }
+            return connection.getInputStream();
+        case HttpURLConnection.HTTP_NO_CONTENT:
+        case HttpURLConnection.HTTP_NOT_FOUND:
+            connection.disconnect();
+            throw new FileNotFoundException("No data available (HTTP " + code + ").");
+        case HttpURLConnection.HTTP_FORBIDDEN:
+            connection.disconnect();
+            throw new IOException("Access denied by " + host + " (HTTP 403). The account may not have permission for the requested data.");
+        default:
+            connection.disconnect();
+            throw new IOException(host + " returned HTTP " + code + ".");
+        }
+    }
+
+    /**
+     * Sends a GET request, following redirects only to HTTPS URLs.
+     * The access token is attached only to URLs allowed by {@link EarthScopeTokenManager#isTokenRecipient(URL)}.
+     * @param start (URL) URL of the request.
+     * @param accessToken (String) Access token to attach. If null, no token is attached.
+     * @return (HttpURLConnection) Connection of which the response is not a redirect.
+     * @throws IOException if the request fails, or if redirected to a non-HTTPS URL.
+     *
+     * @since 2026/10/19
+     * @author AI by otsuru
+     */
+    private static HttpURLConnection connectFollowingRedirects(URL start, String accessToken) throws IOException {
+        URL url = start;
+        for (int i = 0; i <= MAX_REDIRECTS; i++) {
+            if (!"https".equalsIgnoreCase(url.getProtocol())) throw new IOException("Refused to access non-HTTPS URL at " + url.getHost() + ".");
+
+            HttpURLConnection connection = (HttpURLConnection) url.openConnection();
+            connection.setInstanceFollowRedirects(false);
+            if (accessToken != null && EarthScopeTokenManager.isTokenRecipient(url)) {
+                connection.setRequestProperty("Authorization", "Bearer " + accessToken);
+            }
+
+            int code = connection.getResponseCode();
+            if (code / 100 != 3) return connection;
+
+            String location = connection.getHeaderField("Location");
+            connection.disconnect();
+            if (location == null) throw new IOException("Redirect without location (HTTP " + code + ").");
+            url = new URL(url, location);
+        }
+        throw new IOException("Too many redirects.");
+    }
+
+    /**
+     * Checks whether the response is HTTP 401 from EarthScope, which means that the access token was rejected or is required.
+     * HTTP 401 from other hosts is not counted, since no access token is sent to them.
+     * @param connection (HttpURLConnection) Connection to check.
+     * @return (boolean) Whether the response is HTTP 401 from EarthScope.
+     * @throws IOException
+     *
+     * @since 2026/10/19
+     * @author AI by otsuru
+     */
+    private static boolean isRejectedByEarthScope(HttpURLConnection connection) throws IOException {
+        return connection.getResponseCode() == HttpURLConnection.HTTP_UNAUTHORIZED
+                && EarthScopeTokenManager.isTokenRecipient(connection.getURL());
     }
 
     /**

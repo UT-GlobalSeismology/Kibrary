@@ -113,6 +113,7 @@ public class DataLobby extends Operation {
             pw.println("##(boolean) Whether to append date string at end of output folder name. (true)");
             pw.println("#appendFolderDate false");
             pw.println("##Data center to send request, from {EarthScope, ORFEUS}. (EarthScope)");
+            pw.println("##  For EarthScope, set the refresh token in environment variable " + EarthScopeTokenManager.REFRESH_TOKEN_ENV + ".");
             pw.println("#dataCenter ");
             pw.println("##Network names for request, listed using commas, must be set.");
             pw.println("##  Wildcards (*, ?) are allowed. Virtual networks are currently not supported.");
@@ -228,7 +229,16 @@ public class DataLobby extends Operation {
 
             // download by EventDataPreparer
             EventDataPreparer edp = new EventDataPreparer(ef);
-            int downloadStatus = edp.downloadMseeds(dataCenter, networks, channels, headAdjustment, footAdjustment);
+            int downloadStatus;
+            try {
+                downloadStatus = edp.downloadMseeds(dataCenter, networks, channels, headAdjustment, footAdjustment);
+            } catch (EarthScopeAuthenticationException e) {
+                // authentication failures will not be solved by moving on to the next event, so stop downloading
+                failedEvents.add(event.getGlobalCMTID());
+                System.err.println("!!! Stopped downloading at " + event + " due to authentication failure.");
+                System.err.println("    After solving the problem, resume by setting retryPath to " + outPath);
+                break;
+            }
             switch (downloadStatus) {
             case -1:  // no attempt
                 break;
