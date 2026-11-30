@@ -71,6 +71,8 @@ public class DistanceHistogram {
         inputOption.addOption(Option.builder("w").longOpt("weightFile").hasArg().argName("weightListFile")
                 .desc("Path of data entry weight list file.").build());
         options.addOptionGroup(inputOption);
+        options.addOption(Option.builder("f").longOpt("originalEntryFile").hasArg().argName("dataEntryFile")
+                .desc("Path of data entry list file for data before selection.").build());
 
         // settings
         options.addOption(Option.builder("c").longOpt("components").hasArg().argName("components")
@@ -124,6 +126,13 @@ public class DistanceHistogram {
         } else {
             throw new IllegalArgumentException("Data entry list file or data entry weight list file must be set.");
         }
+        // read data entry list file for data before selection, if given
+        Set<DataEntry> originalEntrySet = null;
+        if (cmdLine.hasOption("f")) {
+            Path originalEntryPath = Paths.get(cmdLine.getOptionValue("f"));
+            originalEntrySet = DataEntryListFile.readAsSet(originalEntryPath).stream()
+                    .filter(entry -> components.contains(entry.getComponent())).collect(Collectors.toSet());
+        }
 
         double interval = cmdLine.hasOption("i") ? Double.parseDouble(cmdLine.getOptionValue("i")) : 2;
         double xtics = cmdLine.hasOption("x") ? Double.parseDouble(cmdLine.getOptionValue("x")) : 10;
@@ -144,6 +153,18 @@ public class DistanceHistogram {
 
             // if weight file is input, count up weighted number of records
             if (weightMap != null) weightedNumberOfRecords[(int) (epicentralDistance / interval)] += weightMap.get(entry);
+        }
+
+        // count number of records in each interval for data before selection
+        int[] numberOfOriginalRecords = null;
+        if (originalEntrySet != null) {
+            numberOfOriginalRecords = new int[numberOfRecords.length];
+            for (DataEntry entry : originalEntrySet) {
+                FullPosition eventPosition = entry.getEvent().getEventData().getCmtPosition();
+                HorizontalPosition observerPosition = entry.getObserver().getPosition();
+                double epicentralDistance = eventPosition.computeEpicentralDistanceDeg(observerPosition);
+                numberOfOriginalRecords[(int) (epicentralDistance / interval)]++;
+            }
         }
 
         // decide weights
@@ -170,21 +191,25 @@ public class DistanceHistogram {
         Path txtPath = outPath.resolve("distHistogram.txt");
         Path scriptPath = outPath.resolve("distHistogram.plt");
         Path weightPath = outPath.resolve("entryWeight_dist.lst");
-        writeHistogramData(txtPath, interval, numberOfRecords, weightedNumberOfRecords);
-        createScript(scriptPath, interval, minimum, maximum, xtics, conductWeighting);
+        writeHistogramData(txtPath, interval, numberOfRecords, weightedNumberOfRecords, numberOfOriginalRecords);
+        createScript(scriptPath, interval, minimum, maximum, xtics, conductWeighting, numberOfOriginalRecords != null);
         if (conductWeighting) EntryWeightListFile.write(weightMap, weightPath);
     }
 
-    private static void writeHistogramData(Path txtPath, double interval, int[] numberOfRecords, double[] weightedNumberOfRecords) throws IOException {
+    private static void writeHistogramData(Path txtPath, double interval, int[] numberOfRecords, double[] weightedNumberOfRecords,
+            int[] numberOfOriginalRecords) throws IOException {
         try (PrintWriter pw = new PrintWriter(Files.newBufferedWriter(txtPath))) {
             for (int i = 0; i < numberOfRecords.length; i++) {
-                pw.println(String.format("%.2f %d %.1f", i * interval, numberOfRecords[i], weightedNumberOfRecords[i]));
+                String line = String.format("%.2f %d %.1f", i * interval, numberOfRecords[i], weightedNumberOfRecords[i]);
+                // append number of records before selection as 4th column, if given
+                if (numberOfOriginalRecords != null) line += String.format(" %d", numberOfOriginalRecords[i]);
+                pw.println(line);
             }
         }
     }
 
     private static void createScript(Path scriptPath, double interval, double minimum, double maximum, double xtics,
-            boolean conductWeighting) throws IOException {
+            boolean conductWeighting, boolean plotOriginal) throws IOException {
         String fileNameRoot = FileAid.extractNameRoot(scriptPath);
 
         try (PrintWriter pw = new PrintWriter(Files.newBufferedWriter(scriptPath))) {
@@ -197,12 +222,22 @@ public class DistanceHistogram {
             pw.println("set style fill solid border lc rgb 'black'");
             pw.println("set sample 11");
             pw.println("set output '" + fileNameRoot + ".png'");
+            // show key only when 2 or more histograms are plotted
+            boolean showKey = plotOriginal || conductWeighting;
+            pw.print("plot ");
+            // histogram of data before selection is plotted first so that it is placed behind
+            if (plotOriginal) {
+                pw.println("'" + fileNameRoot + ".txt' u ($1+" + (interval / 2) + "):4 w boxes lw 2.5 lc rgb '#eed0ee' title 'original', \\");
+                pw.print("     ");
+            }
+            pw.print("'" + fileNameRoot + ".txt' u ($1+" + (interval / 2) + "):2 w boxes lw 2.5 lc 'plum' "
+                    + (showKey ? "title 'selected'" : "notitle"));
             if (conductWeighting) {
-                pw.println("plot '" + fileNameRoot + ".txt' u ($1+" + (interval / 2) + "):2 w boxes lw 2.5 lc 'plum' title 'raw', \\");
+                pw.println(", \\");
                 pw.println("     '" + fileNameRoot + ".txt' u ($1+" + (interval / 2) + "):3 w boxes fs transparent pattern 4 "
                         + "lw 1.0 lc 'dark-green' title 'weighted'");
             } else {
-                pw.println("plot '" + fileNameRoot + ".txt' u ($1+" + (interval / 2) + "):2 w boxes lw 2.5 lc 'plum' notitle");
+                pw.println();
             }
         }
 

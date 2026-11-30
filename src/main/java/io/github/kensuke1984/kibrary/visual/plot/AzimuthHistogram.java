@@ -7,6 +7,7 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -77,6 +78,8 @@ public class AzimuthHistogram {
         inputOption.addOption(Option.builder("w").longOpt("weightFile").hasArg().argName("weightListFile")
                 .desc("Path of data entry weight list file.").build());
         options.addOptionGroup(inputOption);
+        options.addOption(Option.builder("f").longOpt("originalEntryFile").hasArg().argName("dataEntryFile")
+                .desc("Path of data entry list file for data before selection.").build());
 
         // settings
         options.addOption(Option.builder("c").longOpt("components").hasArg().argName("components")
@@ -144,6 +147,13 @@ public class AzimuthHistogram {
         } else {
             throw new IllegalArgumentException("Data entry list file or data entry weight list file must be set.");
         }
+        // read data entry list file for data before selection, if given
+        Set<DataEntry> originalEntrySet = null;
+        if (cmdLine.hasOption("f")) {
+            Path originalEntryPath = Paths.get(cmdLine.getOptionValue("f"));
+            originalEntrySet = DataEntryListFile.readAsSet(originalEntryPath).stream()
+                    .filter(entry -> components.contains(entry.getComponent())).collect(Collectors.toSet());
+        }
 
         double interval = cmdLine.hasOption("i") ? Double.parseDouble(cmdLine.getOptionValue("i")) : 5;
         double xtics = cmdLine.hasOption("x") ? Double.parseDouble(cmdLine.getOptionValue("x")) : 30;
@@ -161,7 +171,10 @@ public class AzimuthHistogram {
         if (useTurningAzimuth) {
             try {
                 pierceTool = new TauPPierceWrapper(structureName, turningPointPhase);
-                pierceTool.compute(entrySet);
+                // compute also for data before selection, if given
+                Set<DataEntry> pierceEntrySet = new HashSet<>(entrySet);
+                if (originalEntrySet != null) pierceEntrySet.addAll(originalEntrySet);
+                pierceTool.compute(pierceEntrySet);
             } catch (TauModelException e) {
                 throw new RuntimeException(e);
             }
@@ -173,25 +186,11 @@ public class AzimuthHistogram {
         double[] weightedNumberOfRecords = new double[numberOfRecords.length];
         Map<DataEntry, Double> azimuthMap = new HashMap<>();
         for (DataEntry entry : entrySet) {
-            FullPosition eventPosition = entry.getEvent().getEventData().getCmtPosition();
-            HorizontalPosition observerPosition = entry.getObserver().getPosition();
-
-            double azimuth;
-            if (useTurningAzimuth) {
-                if (pierceTool.hasRaypaths(entry)) {
-                    // When there are several raypaths for a given phase name, the first arrival is chosen.
-                    // When there are multiple bottoming points for a raypath, the first one is used.
-                    // Any phase (except for "p" or "s") should have a bottoming point, so a non-existence is not considered.
-                    azimuth = pierceTool.get(entry, 0).computeTurningAzimuthDeg(0);
-                } else {
-                    System.err.println("Cannot compute turning point for " + entry + ", skipping.");
-                    continue;
-                }
-            } else if (useBackAzimuth) {
-                azimuth = eventPosition.computeBackAzimuthDeg(observerPosition);
-            } else {
-                azimuth = eventPosition.computeAzimuthDeg(observerPosition);
+            if (useTurningAzimuth && !pierceTool.hasRaypaths(entry)) {
+                System.err.println("Cannot compute turning point for " + entry + ", skipping.");
+                continue;
             }
+            double azimuth = computeAzimuthDeg(entry, useBackAzimuth, useTurningAzimuth, pierceTool);
 
             if (!expand && azimuth > 180) azimuth -= 180;
             numberOfRecords[(int) (azimuth / interval)]++;
@@ -199,6 +198,22 @@ public class AzimuthHistogram {
 
             // if weight file is input, count up weighted number of records
             if (weightMap != null) weightedNumberOfRecords[(int) (azimuth / interval)] += weightMap.get(entry);
+        }
+
+        // count number of records in each interval for data before selection
+        int[] numberOfOriginalRecords = null;
+        if (originalEntrySet != null) {
+            numberOfOriginalRecords = new int[numberOfRecords.length];
+            for (DataEntry entry : originalEntrySet) {
+                if (useTurningAzimuth && !pierceTool.hasRaypaths(entry)) {
+                    System.err.println("Cannot compute turning point for " + entry + ", skipping.");
+                    continue;
+                }
+                double azimuth = computeAzimuthDeg(entry, useBackAzimuth, useTurningAzimuth, pierceTool);
+
+                if (!expand && azimuth > 180) azimuth -= 180;
+                numberOfOriginalRecords[(int) (azimuth / interval)]++;
+            }
         }
 
         // decide weights
@@ -241,12 +256,41 @@ public class AzimuthHistogram {
         Path txtPath = outPath.resolve(typeName + "Histogram.txt");
         Path scriptPath = outPath.resolve(typeName + "Histogram.plt");
         Path weightPath = outPath.resolve("entryWeight_" + typeName + ".lst");
-        writeHistogramData(txtPath, interval, domainWidth, minimum, maximum, numberOfRecords, weightedNumberOfRecords);
-        createScript(scriptPath, xlabel, interval, minimum, maximum, xtics, conductWeighting);
+        writeHistogramData(txtPath, interval, domainWidth, minimum, maximum, numberOfRecords, weightedNumberOfRecords, numberOfOriginalRecords);
+        createScript(scriptPath, xlabel, interval, minimum, maximum, xtics, conductWeighting, numberOfOriginalRecords != null);
         if (conductWeighting) EntryWeightListFile.write(weightMap, weightPath);
     }
 
-    private static void writeHistogramData(Path txtPath, double interval, double domainWidth, double minimum, double maximum, int[] numberOfRecords, double[] weightedNumberOfRecords) throws IOException {
+    /**
+     * Computes azimuth of a data entry.
+     * @param entry ({@link DataEntry}) Data entry to compute azimuth for.
+     * @param useBackAzimuth (boolean) Whether to use back azimuth.
+     * @param useTurningAzimuth (boolean) Whether to use turning point azimuth.
+     * @param pierceTool ({@link TauPPierceWrapper}) Tool that has raypaths of the data entry. Used only when using turning point azimuth.
+     * @return (double) Azimuth [deg].
+     *
+     * @since 2026/11/30
+     * @author AI by otsuru
+     */
+    private static double computeAzimuthDeg(DataEntry entry, boolean useBackAzimuth, boolean useTurningAzimuth,
+            TauPPierceWrapper pierceTool) {
+        FullPosition eventPosition = entry.getEvent().getEventData().getCmtPosition();
+        HorizontalPosition observerPosition = entry.getObserver().getPosition();
+
+        if (useTurningAzimuth) {
+            // When there are several raypaths for a given phase name, the first arrival is chosen.
+            // When there are multiple bottoming points for a raypath, the first one is used.
+            // Any phase (except for "p" or "s") should have a bottoming point, so a non-existence is not considered.
+            return pierceTool.get(entry, 0).computeTurningAzimuthDeg(0);
+        } else if (useBackAzimuth) {
+            return eventPosition.computeBackAzimuthDeg(observerPosition);
+        } else {
+            return eventPosition.computeAzimuthDeg(observerPosition);
+        }
+    }
+
+    private static void writeHistogramData(Path txtPath, double interval, double domainWidth, double minimum, double maximum, int[] numberOfRecords, double[] weightedNumberOfRecords,
+            int[] numberOfOriginalRecords) throws IOException {
         // figure out which domain the minimum and maximum are in
         int minLoop = (int) MathAid.floor(minimum / domainWidth);
         int maxLoop = (int) MathAid.ceil(maximum / domainWidth) - 1;
@@ -254,14 +298,17 @@ public class AzimuthHistogram {
             // output for all domains needed in the plot
             for (int loop = minLoop; loop <= maxLoop; loop++) {
                 for (int i = 0; i < numberOfRecords.length; i++) {
-                    pw.println(String.format("%.2f %d %.1f", i * interval + loop * domainWidth, numberOfRecords[i], weightedNumberOfRecords[i]));
+                    String line = String.format("%.2f %d %.1f", i * interval + loop * domainWidth, numberOfRecords[i], weightedNumberOfRecords[i]);
+                    // append number of records before selection as 4th column, if given
+                    if (numberOfOriginalRecords != null) line += String.format(" %d", numberOfOriginalRecords[i]);
+                    pw.println(line);
                 }
             }
         }
     }
 
     private static void createScript(Path scriptPath, String xlabel, double interval, double minimum, double maximum, double xtics,
-            boolean conductWeighting) throws IOException {
+            boolean conductWeighting, boolean plotOriginal) throws IOException {
         String fileNameRoot = FileAid.extractNameRoot(scriptPath);
 
         try (PrintWriter pw = new PrintWriter(Files.newBufferedWriter(scriptPath))) {
@@ -274,12 +321,22 @@ public class AzimuthHistogram {
             pw.println("set style fill solid border lc rgb 'black'");
             pw.println("set sample 11");
             pw.println("set output '" + fileNameRoot + ".png'");
+            // show key only when 2 or more histograms are plotted
+            boolean showKey = plotOriginal || conductWeighting;
+            pw.print("plot ");
+            // histogram of data before selection is plotted first so that it is placed behind
+            if (plotOriginal) {
+                pw.println("'" + fileNameRoot + ".txt' u ($1+" + (interval / 2) + "):4 w boxes lw 2 lc rgb '#ffeb80' title 'original', \\");
+                pw.print("     ");
+            }
+            pw.print("'" + fileNameRoot + ".txt' u ($1+" + (interval / 2) + "):2 w boxes lw 2 lc 'gold' "
+                    + (showKey ? "title 'selected'" : "notitle"));
             if (conductWeighting) {
-                pw.println("plot '" + fileNameRoot + ".txt' u ($1+" + (interval / 2) + "):2 w boxes lw 2 lc 'gold' title 'raw', \\");
+                pw.println(", \\");
                 pw.println("     '" + fileNameRoot + ".txt' u ($1+" + (interval / 2) + "):3 w boxes fs transparent pattern 4 "
                         + "lw 1.0 lc 'web-blue' title 'weighted'");
             } else {
-                pw.println("plot '" + fileNameRoot + ".txt' u ($1+" + (interval / 2) + "):2 w boxes lw 2 lc 'gold' notitle");
+                pw.println();
             }
         }
 
