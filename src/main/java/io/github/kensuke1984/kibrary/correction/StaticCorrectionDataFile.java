@@ -248,7 +248,7 @@ public final class StaticCorrectionDataFile {
     public static Options defineOptions() {
         Options options = Summon.defaultOptions();
         // input
-        options.addOption(Option.builder("c").longOpt("correction").hasArg().argName("staticCorrectionFile")
+        options.addOption(Option.builder("s").longOpt("staticCorrection").hasArg().argName("staticCorrectionFile")
                 .desc("Path of static correction file.").build());
         // output
         options.addOption(Option.builder("n").longOpt("number")
@@ -266,8 +266,8 @@ public final class StaticCorrectionDataFile {
     public static void run(CommandLine cmdLine) throws IOException {
         // set input file path
         Path filePath;
-        if (cmdLine.hasOption("c")) {
-            filePath = Paths.get(cmdLine.getOptionValue("c"));
+        if (cmdLine.hasOption("s")) {
+            filePath = Paths.get(cmdLine.getOptionValue("s"));
             if (!Files.exists(filePath) || Files.isDirectory(filePath)) {
                 System.err.println(filePath + " does not exist or is a directory.");
                 return;

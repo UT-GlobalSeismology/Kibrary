@@ -21,6 +21,8 @@ import org.apache.commons.cli.OptionGroup;
 import org.apache.commons.cli.Options;
 import org.apache.commons.cli.ParseException;
 import io.github.kensuke1984.kibrary.Summon;
+import io.github.kensuke1984.kibrary.correction.StaticCorrectionData;
+import io.github.kensuke1984.kibrary.correction.StaticCorrectionDataFile;
 import io.github.kensuke1984.kibrary.timewindow.TimeWindowData;
 import io.github.kensuke1984.kibrary.timewindow.TimeWindowDataFile;
 import io.github.kensuke1984.kibrary.util.DatasetAid;
@@ -103,7 +105,7 @@ public class DataEntryListFile {
      * Reads dataset information from an input source
      * and creates a data entry list file under the working folder.
      * The input source may be SAC files in event directories under a dataset folder,
-     * a time window file, or a basic waveform folder.
+     * a time window file, a static correction file, a basic waveform folder, or a data entry list file.
      * @param args (String[]) Options.
      * @throws IOException
      */
@@ -133,6 +135,8 @@ public class DataEntryListFile {
                 .desc("Use dataset folder containing event folders as input.").build());
         inputOption.addOption(Option.builder("t").longOpt("timeWindow").hasArg().argName("timeWindowFile")
                 .desc("Use time window file as input.").build());
+        inputOption.addOption(Option.builder("s").longOpt("staticCorrection").hasArg().argName("staticCorrectionFile")
+                .desc("Use static correction file as input.").build());
         inputOption.addOption(Option.builder("b").longOpt("basic").hasArg().argName("basicFolder")
                 .desc("Use basic waveform folder as input.").build());
         inputOption.addOption(Option.builder("e").longOpt("entry").hasArg().argName("dataEntryFile")
@@ -173,6 +177,11 @@ public class DataEntryListFile {
             Set<TimeWindowData> timeWindows = TimeWindowDataFile.read(Paths.get(cmdLine.getOptionValue("t")));
             entrySet = timeWindows.stream().filter(timeWindow -> components.contains(timeWindow.getComponent()))
                     .map(timeWindow -> new DataEntry(timeWindow.getGlobalCMTID(), timeWindow.getObserver(), timeWindow.getComponent()))
+                    .collect(Collectors.toSet());
+        } else if (cmdLine.hasOption("s")) {
+            Set<StaticCorrectionData> corrections = StaticCorrectionDataFile.read(Paths.get(cmdLine.getOptionValue("s")));
+            entrySet = corrections.stream().filter(correction -> components.contains(correction.getComponent()))
+                    .map(correction -> new DataEntry(correction.getGlobalCMTID(), correction.getObserver(), correction.getComponent()))
                     .collect(Collectors.toSet());
         } else if (cmdLine.hasOption("b")) {
             List<BasicID> basicIDs = BasicIDFile.read(Paths.get(cmdLine.getOptionValue("b")), false);

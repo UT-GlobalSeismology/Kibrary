@@ -153,6 +153,14 @@ public class AzimuthHistogram {
             Path originalEntryPath = Paths.get(cmdLine.getOptionValue("f"));
             originalEntrySet = DataEntryListFile.readAsSet(originalEntryPath).stream()
                     .filter(entry -> components.contains(entry.getComponent())).collect(Collectors.toSet());
+
+            // warn if some entries are not included in data before selection, since then the histogram does not show rejected data correctly
+            Set<DataEntry> notIncludedEntrySet = new HashSet<>(entrySet);
+            notIncludedEntrySet.removeAll(originalEntrySet);
+            if (!notIncludedEntrySet.isEmpty()) {
+                System.err.println("!! " + MathAid.switchSingularPlural(notIncludedEntrySet.size(), "data entry is", "data entries are")
+                        + " not included in " + originalEntryPath + "; histogram may not show rejected data correctly.");
+            }
         }
 
         double interval = cmdLine.hasOption("i") ? Double.parseDouble(cmdLine.getOptionValue("i")) : 5;
@@ -326,7 +334,7 @@ public class AzimuthHistogram {
             pw.print("plot ");
             // histogram of data before selection is plotted first so that it is placed behind
             if (plotOriginal) {
-                pw.println("'" + fileNameRoot + ".txt' u ($1+" + (interval / 2) + "):4 w boxes lw 2 lc rgb '#ffeb80' title 'original', \\");
+                pw.println("'" + fileNameRoot + ".txt' u ($1+" + (interval / 2) + "):4 w boxes lw 2 lc rgb '#ffeb80' title 'rejected', \\");
                 pw.print("     ");
             }
             pw.print("'" + fileNameRoot + ".txt' u ($1+" + (interval / 2) + "):2 w boxes lw 2 lc 'gold' "
