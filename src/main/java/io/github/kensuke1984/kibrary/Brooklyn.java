@@ -24,6 +24,7 @@ import io.github.kensuke1984.kibrary.timewindow.TimeWindowDataFile;
 import io.github.kensuke1984.kibrary.timewindow.TimeWindowSubtract;
 import io.github.kensuke1984.kibrary.util.data.DataEntryIntersection;
 import io.github.kensuke1984.kibrary.util.data.DataEntryListFile;
+import io.github.kensuke1984.kibrary.util.data.DataEntrySubtract;
 import io.github.kensuke1984.kibrary.util.data.EventListFile;
 import io.github.kensuke1984.kibrary.util.data.ObserverListFile;
 import io.github.kensuke1984.kibrary.util.earth.PolynomialStructureFile;
@@ -67,7 +68,8 @@ enum Brooklyn {
     ObserverListFile(5, ObserverListFile.class),
     DataEntryListFile(6, DataEntryListFile.class),
     DataEntryIntersection(7, DataEntryIntersection.class),
-    ColorBinInformationFile(8, ColorBinInformationFile.class),
+    DataEntrySubtract(8, DataEntrySubtract.class),
+    ColorBinInformationFile(9, ColorBinInformationFile.class),
     // Data download 10
     GlobalCMTID(10, GlobalCMTID.class),
     GlobalCMTListup(11, GlobalCMTListup.class),
