@@ -264,8 +264,10 @@ public class AzimuthHistogram {
         Path txtPath = outPath.resolve(typeName + "Histogram.txt");
         Path scriptPath = outPath.resolve(typeName + "Histogram.plt");
         Path weightPath = outPath.resolve("entryWeight_" + typeName + ".lst");
+        // weighted histogram is plotted when weights are decided or when weight file is input
+        boolean plotWeighted = conductWeighting || cmdLine.hasOption("w");
         writeHistogramData(txtPath, interval, domainWidth, minimum, maximum, numberOfRecords, weightedNumberOfRecords, numberOfOriginalRecords);
-        createScript(scriptPath, xlabel, interval, minimum, maximum, xtics, conductWeighting, numberOfOriginalRecords != null);
+        createScript(scriptPath, xlabel, interval, minimum, maximum, xtics, plotWeighted, numberOfOriginalRecords != null);
         if (conductWeighting) EntryWeightListFile.write(weightMap, weightPath);
     }
 
@@ -316,11 +318,13 @@ public class AzimuthHistogram {
     }
 
     private static void createScript(Path scriptPath, String xlabel, double interval, double minimum, double maximum, double xtics,
-            boolean conductWeighting, boolean plotOriginal) throws IOException {
+            boolean plotWeighted, boolean plotOriginal) throws IOException {
         String fileNameRoot = FileAid.extractNameRoot(scriptPath);
 
         try (PrintWriter pw = new PrintWriter(Files.newBufferedWriter(scriptPath))) {
             pw.println("set term pngcairo enhanced font 'Helvetica,20'");
+            pw.println("#set key samplen 2");
+            pw.println("#set key top left reverse Left");
             pw.println("set xlabel '" + xlabel + " ({/Symbol \\260})'");
             pw.println("set ylabel 'Number of records'");
             pw.println("set xrange [" + minimum + ":" + maximum + "]");
@@ -330,7 +334,7 @@ public class AzimuthHistogram {
             pw.println("set sample 11");
             pw.println("set output '" + fileNameRoot + ".png'");
             // show key only when 2 or more histograms are plotted
-            boolean showKey = plotOriginal || conductWeighting;
+            boolean showKey = plotOriginal || plotWeighted;
             pw.print("plot ");
             // histogram of data before selection is plotted first so that it is placed behind
             if (plotOriginal) {
@@ -339,7 +343,7 @@ public class AzimuthHistogram {
             }
             pw.print("'" + fileNameRoot + ".txt' u ($1+" + (interval / 2) + "):2 w boxes lw 2 lc 'gold' "
                     + (showKey ? "title 'selected'" : "notitle"));
-            if (conductWeighting) {
+            if (plotWeighted) {
                 pw.println(", \\");
                 pw.println("     '" + fileNameRoot + ".txt' u ($1+" + (interval / 2) + "):3 w boxes fs transparent pattern 4 "
                         + "lw 1.0 lc 'web-blue' title 'weighted'");
