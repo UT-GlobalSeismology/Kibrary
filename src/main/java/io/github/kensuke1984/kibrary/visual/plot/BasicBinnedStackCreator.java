@@ -53,6 +53,9 @@ import io.github.kensuke1984.kibrary.waveform.BasicIDPairUp;
  * The entries to plot will be determined by whether they are included in mainBasicPath.
  * When plotting additional synthetic waveforms, their amplitudes will be adjusted with parameters for the main synthetic waveforms.
  * <p>
+ * When unifyPolarity is true, for each pair whose integrated main synthetic waveform has negative polarity,
+ * the observed and all synthetic waveforms are multiplied by -1 before being stacked.
+ * <p>
  * Text files of stacked waveform data for each bin will be created in event folders under the output folder,
  * along with output pdf files and their corresponding plt files.
  *
@@ -131,6 +134,14 @@ public class BasicBinnedStackCreator extends Operation {
      * Whether to set the azimuth range to [-180:180) instead of [0:360).
      */
     private boolean flipAzimuth;
+    /**
+     * Whether to multiply waveforms by -1 for pairs whose integrated main synthetic waveform has negative polarity.
+     */
+    private boolean unifyPolarity;
+    /**
+     * Half-width of time range around the arrival of alignPhases in which to decide the polarity [s].
+     */
+    private double polaritySearchRange;
     /**
      * Names of phases to plot travel time curves.
      */
@@ -223,6 +234,11 @@ public class BasicBinnedStackCreator extends Operation {
             pw.println("#ampScale ");
             pw.println("##(double) When changing line width by number of waveforms, specify its factor.");
             pw.println("#widthFactor 0.1");
+            pw.println("##(boolean) Whether to flip waveforms with negative polarity. (true)");
+            pw.println("#unifyPolarity ");
+            pw.println("##(double) Half-width of time range around alignPhases in which to decide the polarity [s]; (0:). (10)");
+            pw.println("##  When alignPhases is unset, the whole time window is used.");
+            pw.println("#polaritySearchRange ");
             pw.println("##(boolean) Whether to plot the figure with azimuth as the Y-axis. (false)");
             pw.println("#byAzimuth ");
             pw.println("##(boolean) Whether to set the azimuth range to [-180:180) instead of [0:360). (false)");
@@ -301,6 +317,10 @@ public class BasicBinnedStackCreator extends Operation {
         synAmpStyle = BasicPlotAid.AmpStyle.valueOf(property.parseString("synAmpStyle", "synEach"));
         ampScale = property.parseDouble("ampScale", "1.0");
         widthFactor = property.parseDouble("widthFactor", "0.0");
+        unifyPolarity = property.parseBoolean("unifyPolarity", "true");
+        polaritySearchRange = property.parseDouble("polaritySearchRange", "10");
+        if (polaritySearchRange <= 0)
+            throw new IllegalArgumentException("Polarity search range " + polaritySearchRange + " is invalid, must be positive.");
 
         byAzimuth = property.parseBoolean("byAzimuth", "false");
         flipAzimuth = property.parseBoolean("flipAzimuth", "false");
@@ -525,14 +545,17 @@ public class BasicBinnedStackCreator extends Operation {
                     k = (int) MathAid.floor(azimuth / binWidth);
                 }
 
+                // decide polarity by main synthetic waveform, and apply it to all waveforms of this pair
+                double polarity = unifyPolarity ? decidePolarity(mainSynID.toTrace(), (alignPhases != null) ? reduceTime : Double.NaN) : 1.0;
+
                 //~add waveform
                 numStacked[k]++;
                 // observed
                 // Time shift of static correction shall be applied to the observed waveform.
-                Trace obsTrace = obsID.toTrace().withXAs(mainSynID.toTrace().getX());
+                Trace obsTrace = obsID.toTrace().withXAs(mainSynID.toTrace().getX()).multiply(polarity);
                 obsStacks[k] = addUponShift(obsStacks[k], obsTrace, reduceTime);
                 // main synthetic
-                mainSynStacks[k] = addUponShift(mainSynStacks[k], mainSynID.toTrace(), reduceTime);
+                mainSynStacks[k] = addUponShift(mainSynStacks[k], mainSynID.toTrace().multiply(polarity), reduceTime);
                 // reference synthetic 1
                 if (refSynBasicIDs1 != null) {
                     List<BasicID> refSynIDCandidates1 = refSynBasicIDs1.stream()
@@ -540,7 +563,7 @@ public class BasicBinnedStackCreator extends Operation {
                     if (refSynIDCandidates1.size() != 1)
                         throw new IllegalStateException("0 or more than 1 refSynID1 matching obsID" + obsID.toString());
                     BasicID refSynID1 = refSynIDCandidates1.get(0);
-                    refSynStacks1[k] = addUponShift(refSynStacks1[k], refSynID1.toTrace(), reduceTime);
+                    refSynStacks1[k] = addUponShift(refSynStacks1[k], refSynID1.toTrace().multiply(polarity), reduceTime);
                 }
                 // reference synthetic 2
                 if (refSynBasicIDs2 != null) {
@@ -549,7 +572,7 @@ public class BasicBinnedStackCreator extends Operation {
                     if (refSynIDCandidates2.size() != 1)
                         throw new IllegalStateException("0 or more than 1 refSynID2 matching obsID" + obsID.toString());
                     BasicID refSynID2 = refSynIDCandidates2.get(0);
-                    refSynStacks2[k] = addUponShift(refSynStacks2[k], refSynID2.toTrace(), reduceTime);
+                    refSynStacks2[k] = addUponShift(refSynStacks2[k], refSynID2.toTrace().multiply(polarity), reduceTime);
                 }
             }
 
@@ -723,6 +746,29 @@ public class BasicBinnedStackCreator extends Operation {
                 }
                 return new Trace(newX, newY);
             }
+        }
+
+        /**
+         * Decides the polarity of a synthetic waveform by the sign of the maximum absolute value of its integrated waveform.
+         * When arrivalTime is given, the maximum is searched within polaritySearchRange of it.
+         * When arrivalTime is NaN, or when that range does not overlap the waveform, the whole waveform is used.
+         * @param synTrace ({@link Trace}) Synthetic waveform. X axis is time from event.
+         * @param arrivalTime (double) Arrival time of alignPhases [s]. NaN to use the whole waveform.
+         * @return (double) -1 if the polarity is negative, 1 otherwise.
+         *
+         * @since 2026/12/3
+         * @author AI by otsuru
+         */
+        private double decidePolarity(Trace synTrace, double arrivalTime) {
+            Trace integratedTrace = synTrace.integrate();
+            Trace searchTrace = integratedTrace;
+            if (!Double.isNaN(arrivalTime)) {
+                double searchStart = arrivalTime - polaritySearchRange;
+                double searchEnd = arrivalTime + polaritySearchRange;
+                if (integratedTrace.getMinX() <= searchEnd && searchStart <= integratedTrace.getMaxX())
+                    searchTrace = integratedTrace.cutWindow(searchStart, searchEnd);
+            }
+            return (searchTrace.getMaxY() < -searchTrace.getMinY()) ? -1.0 : 1.0;
         }
 
         private void plotTravelTimeCurveAnisotime(double startDistance, double endDistance, GlobalCMTID event) throws TauModelException, IOException {
