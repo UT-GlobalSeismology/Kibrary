@@ -124,8 +124,7 @@ public class GlobalCMTListup {
         if (!DatasetAid.checkNum(eventSet.size(), "event", "events")) {
             return;
         }
-        if (cmdLine.hasOption("f")) EventListFile.writeFullInfo(eventSet, outputPath);
-        else EventListFile.write(eventSet, outputPath);
+        EventListFile.write(eventSet, null, cmdLine.hasOption("f"), outputPath);
     }
 
 }

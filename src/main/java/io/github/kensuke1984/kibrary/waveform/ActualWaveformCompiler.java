@@ -358,7 +358,7 @@ public class ActualWaveformCompiler extends Operation {
         Path spcImPath = outPath.resolve("spcIm");
 
         ExecutorService es = ThreadAid.createFixedThreadPool();
-        System.err.println("Working for " + eventSet.size() + " events.");
+        System.err.println("Working for " + MathAid.switchSingularPlural(eventSet.size(), "event", "events") + ".");
         // for each event, execute run() of class Worker, which is defined at the bottom of this java file
         eventSet.stream().map(Worker::new).forEach(es::execute);
         es.shutdown();

@@ -202,14 +202,17 @@ public class FilterDivider extends Operation {
 
         if (dataEntryPath != null) entrySet = DataEntryListFile.readAsSet(dataEntryPath);
 
-        Set<EventFolder> eventDirs = new HashSet<>();
-        eventDirs.addAll(Files.exists(obsPath) ? DatasetAid.eventFolderSet(obsPath) : Collections.emptySet());
-        int obsNum = eventDirs.size();
-        System.err.println("Number of events in obsDir: " + obsNum);
-        eventDirs.addAll(Files.exists(synPath) ? DatasetAid.eventFolderSet(synPath) : Collections.emptySet());
-        int totalNum = eventDirs.size();
-        System.err.println("Number of events in synDir: " + (totalNum - obsNum));
-        if (totalNum == 0) {
+        Set<EventFolder> obsEventDirs = Files.exists(obsPath) ? DatasetAid.eventFolderSet(obsPath) : Collections.emptySet();
+        System.err.println("Number of events in obsDir: " + obsEventDirs.size());
+        Set<EventFolder> eventDirs = new HashSet<>(obsEventDirs);
+        if (!Files.exists(obsPath) || !Files.exists(synPath) || !Files.isSameFile(obsPath, synPath)) {
+            Set<EventFolder> synEventDirs = Files.exists(synPath) ? DatasetAid.eventFolderSet(synPath) : Collections.emptySet();
+            System.err.println("Number of events in synDir: " + synEventDirs.size());
+            eventDirs.addAll(synEventDirs);
+        } else {
+            System.err.println("synDir is the same as obsDir.");
+        }
+        if (eventDirs.isEmpty()) {
             System.err.println("No events found.");
             return;
         }

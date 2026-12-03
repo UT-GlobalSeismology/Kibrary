@@ -8,8 +8,11 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.time.format.DateTimeFormatter;
 import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 import org.apache.commons.cli.CommandLine;
@@ -21,9 +24,11 @@ import io.github.kensuke1984.kibrary.Summon;
 import io.github.kensuke1984.kibrary.timewindow.TimeWindowData;
 import io.github.kensuke1984.kibrary.timewindow.TimeWindowDataFile;
 import io.github.kensuke1984.kibrary.util.DatasetAid;
+import io.github.kensuke1984.kibrary.util.EventFolder;
 import io.github.kensuke1984.kibrary.util.GadgetAid;
 import io.github.kensuke1984.kibrary.util.InformationFileReader;
 import io.github.kensuke1984.kibrary.util.globalcmt.GlobalCMTID;
+import io.github.kensuke1984.kibrary.util.sac.WaveformType;
 import io.github.kensuke1984.kibrary.waveform.BasicID;
 import io.github.kensuke1984.kibrary.waveform.BasicIDFile;
 
@@ -34,6 +39,9 @@ import io.github.kensuke1984.kibrary.waveform.BasicIDFile;
  * <p>
  * Only the globalCMTID is the part used to convey data;
  * the rest of the information is just for the users to see.
+ * <p>
+ * When the number of records for each event is written, it is appended at the end of each line,
+ * and the lines are sorted in descending order of the number of records.
  *
  * @since 2016/11/28
  * @author Anselme
@@ -52,35 +60,51 @@ public class EventListFile {
      * @throws IOException if an I/O error occurs
      */
     public static void write(Set<GlobalCMTID> eventSet, Path outputPath, OpenOption... options) throws IOException {
-        DatasetAid.printNumOutput(eventSet.size(), "event", "events", outputPath);
-
-        try (PrintWriter pw = new PrintWriter(Files.newBufferedWriter(outputPath, options))) {
-            pw.println("# GCMTID latitude longitude radius depth");
-            eventSet.stream().sorted().forEach(event -> {
-                pw.println(event.toPaddedString() + " " + event.getEventData().getCmtPosition().toString()
-                        + " " + event.getEventData().getCmtPosition().getDepth());
-            });
-        }
+        write(eventSet, null, false, outputPath, options);
     }
 
     /**
-     * Writes an event list file with full information, given a set of {@link GlobalCMTID}s.
+     * Writes an event list file given a set of {@link GlobalCMTID}s.
+     * When the number of records for each event is given, it is written at the end of each line,
+     * and events are sorted in descending order of it. Otherwise, events are sorted in natural order.
      * @param eventSet (Set of {@link GlobalCMTID}) Events.
+     * @param recordNumMap (Map of {@link GlobalCMTID} to Long) Number of records for each event.
+     *          Events not included are regarded as having 0 records. Set null to not write it.
+     * @param fullInfo (boolean) Whether to write full information of events.
      * @param outputPath (Path) Output file.
      * @param options (OpenOption...) Options for write.
      * @throws IOException if an I/O error occurs
+     *
+     * @author AI by otsuru
+     * @since 2026/12/3
      */
-    public static void writeFullInfo(Set<GlobalCMTID> eventSet, Path outputPath, OpenOption... options) throws IOException {
+    public static void write(Set<GlobalCMTID> eventSet, Map<GlobalCMTID, Long> recordNumMap, boolean fullInfo,
+            Path outputPath, OpenOption... options) throws IOException {
         DatasetAid.printNumOutput(eventSet.size(), "event", "events", outputPath);
 
+        Comparator<GlobalCMTID> comparator = (recordNumMap != null)
+                ? Comparator.comparing((GlobalCMTID event) -> recordNumMap.getOrDefault(event, 0L)).reversed()
+                        .thenComparing(Comparator.naturalOrder())
+                : Comparator.naturalOrder();
+
         try (PrintWriter pw = new PrintWriter(Files.newBufferedWriter(outputPath, options))) {
-            pw.println("# GCMTID date time latitude longitude radius depth Mw HalfDuration");
-            eventSet.stream().sorted().forEach(event -> {
-                pw.println(event.toPaddedString()
-                        + " " + event.getEventData().getCMTTime().format(DateTimeFormatter.ofPattern("yyyy/MM/dd HH:mm:ss.SS"))
-                        + " " + event.getEventData().getCmtPosition().toString()
-                        + " " + event.getEventData().getCmtPosition().getDepth()
-                        + " " + event.getEventData().getCmt().getMw() + " " + event.getEventData().getHalfDuration());
+            String header = fullInfo ? "# GCMTID date time latitude longitude radius depth Mw HalfDuration"
+                    : "# GCMTID latitude longitude radius depth";
+            pw.println(header + (recordNumMap != null ? " numRecords" : ""));
+            eventSet.stream().sorted(comparator).forEach(event -> {
+                String line;
+                if (fullInfo) {
+                    line = event.toPaddedString()
+                            + " " + event.getEventData().getCMTTime().format(DateTimeFormatter.ofPattern("yyyy/MM/dd HH:mm:ss.SS"))
+                            + " " + event.getEventData().getCmtPosition().toString()
+                            + " " + event.getEventData().getCmtPosition().getDepth()
+                            + " " + event.getEventData().getCmt().getMw() + " " + event.getEventData().getHalfDuration();
+                } else {
+                    line = event.toPaddedString() + " " + event.getEventData().getCmtPosition().toString()
+                            + " " + event.getEventData().getCmtPosition().getDepth();
+                }
+                if (recordNumMap != null) line += " " + recordNumMap.getOrDefault(event, 0L);
+                pw.println(line);
             });
         }
     }
@@ -150,6 +174,8 @@ public class EventListFile {
         // option
         options.addOption(Option.builder("f").longOpt("full")
                 .desc("Write full information of events in output file.").build());
+        options.addOption(Option.builder("r").longOpt("record")
+                .desc("Write number of records for each event in output file, sorted in descending order of it.").build());
 
         // output
         options.addOption(Option.builder("T").longOpt("tag").hasArg().argName("fileTag")
@@ -169,19 +195,29 @@ public class EventListFile {
         String fileTag = cmdLine.hasOption("T") ? cmdLine.getOptionValue("T") : null;
         boolean appendFileDate = !cmdLine.hasOption("O");
         Path outputPath = DatasetAid.generateOutputFilePath(Paths.get(""), "event", fileTag, appendFileDate, null, ".lst");
+        boolean writeRecordNum = cmdLine.hasOption("r");
 
         Set<GlobalCMTID> eventSet;
+        // number of records for each event; filled only when writeRecordNum is true
+        Map<GlobalCMTID, Long> recordNumMap = new HashMap<>();
         if (cmdLine.hasOption("d")) {
-            eventSet = DatasetAid.globalCMTIDSet(Paths.get(cmdLine.getOptionValue("d")));
+            Path datasetPath = Paths.get(cmdLine.getOptionValue("d"));
+            eventSet = DatasetAid.globalCMTIDSet(datasetPath);
+            if (writeRecordNum) recordNumMap.putAll(computeRecordNumsInDataset(datasetPath));
         } else if (cmdLine.hasOption("e")) {
             Set<DataEntry> entries = DataEntryListFile.readAsSet(Paths.get(cmdLine.getOptionValue("e")));
             eventSet = entries.stream().map(DataEntry::getEvent).collect(Collectors.toSet());
+            if (writeRecordNum) entries.forEach(entry -> recordNumMap.merge(entry.getEvent(), 1L, Long::sum));
         } else if (cmdLine.hasOption("t")) {
             Set<TimeWindowData> timeWindows = TimeWindowDataFile.read(Paths.get(cmdLine.getOptionValue("t")));
             eventSet = timeWindows.stream().map(TimeWindowData::getGlobalCMTID).collect(Collectors.toSet());
+            if (writeRecordNum) timeWindows.forEach(timeWindow -> recordNumMap.merge(timeWindow.getGlobalCMTID(), 1L, Long::sum));
         } else if (cmdLine.hasOption("b")) {
             List<BasicID> basicIDs = BasicIDFile.read(Paths.get(cmdLine.getOptionValue("b")), false);
             eventSet = basicIDs.stream().map(BasicID::getGlobalCMTID).collect(Collectors.toSet());
+            // count only observed waveforms so that each pair of observed and synthetic waveforms is counted once
+            if (writeRecordNum) basicIDs.stream().filter(id -> id.getWaveformType() == WaveformType.OBS)
+                    .forEach(id -> recordNumMap.merge(id.getGlobalCMTID(), 1L, Long::sum));
         } else {
             String pathString = "";
             Path inPath;
@@ -191,12 +227,32 @@ public class EventListFile {
                 inPath = Paths.get(pathString);
             } while (!Files.exists(inPath) || !Files.isDirectory(inPath));
             eventSet = DatasetAid.globalCMTIDSet(inPath);
+            if (writeRecordNum) recordNumMap.putAll(computeRecordNumsInDataset(inPath));
         }
 
         if (!DatasetAid.checkNum(eventSet.size(), "event", "events")) return;
 
-        if (cmdLine.hasOption("f")) writeFullInfo(eventSet, outputPath);
-        else write(eventSet, outputPath);
+        write(eventSet, writeRecordNum ? recordNumMap : null, cmdLine.hasOption("f"), outputPath);
+    }
+
+    /**
+     * Counts the number of records for each event in a dataset folder.
+     * Observed and synthetic SAC files with the same observer and component are counted as one record.
+     * @param datasetPath (Path) Dataset folder containing event folders.
+     * @return (Map of {@link GlobalCMTID} to Long) Number of records for each event.
+     * @throws IOException if an I/O error occurs
+     *
+     * @author AI by otsuru
+     * @since 2026/12/3
+     */
+    private static Map<GlobalCMTID, Long> computeRecordNumsInDataset(Path datasetPath) throws IOException {
+        Map<GlobalCMTID, Long> recordNumMap = new HashMap<>();
+        for (EventFolder eventFolder : DatasetAid.eventFolderSet(datasetPath)) {
+            long recordNum = eventFolder.sacFileSet().stream().filter(sacName -> sacName.isOBS() || sacName.isSYN())
+                    .map(sacName -> sacName.getObserverID() + " " + sacName.getComponent()).distinct().count();
+            recordNumMap.put(eventFolder.getGlobalCMTID(), recordNum);
+        }
+        return recordNumMap;
     }
 
 }

@@ -574,14 +574,15 @@ public class DataFeatureHistogram extends Operation {
 
         try (PrintWriter pw = new PrintWriter(Files.newBufferedWriter(scriptPath))) {
             pw.println("set term pngcairo enhanced font 'Helvetica,20'");
+            if (keyLeft) pw.println("set key left top");
+            else pw.println("#set key left top");
+            pw.println("#set key samplen 2");
             pw.println("set xlabel '" + xLabel + "'");
             pw.println("set ylabel '# time windows'");
             pw.println("set xrange [" + minimum + ":" + maximum + "]");
             pw.println("#set yrange [0:1000]");
             pw.println("set xtics " + xtics + " nomirror");
             pw.println("set ytics nomirror");
-            if (keyLeft) pw.println("set key left top");
-            else pw.println("#set key left top");
             pw.println("set style fill solid border lc rgb 'black'");
             pw.println("set sample 11");
             pw.println("set output '" + fileNameRoot + ".png'");
@@ -591,9 +592,9 @@ public class DataFeatureHistogram extends Operation {
             if (extraExists) {
                 // "($2+$3)" is to stack up the amounts
                 pw.println("plot '" + fileNameRoot + ".txt' u ($1+" + (interval / 2) + "):($2+$3) w boxes lw 2.5 lc '"
-                        + extraColor + "' title  \"unused\" ,\\");
+                        + extraColor + "' title  \"rejected\" ,\\");
                 pw.println("     '" + fileNameRoot + ".txt' u ($1+" + (interval / 2) + "):2 w boxes lw 2.5 lc '"
-                        + mainColor + "' title \"used\"");
+                        + mainColor + "' title \"selected\"");
             } else {
                 pw.println("plot '" + fileNameRoot + ".txt' u ($1+" + (interval / 2) + "):2 w boxes lw 2.5 lc '"
                         + mainColor + "' notitle");
