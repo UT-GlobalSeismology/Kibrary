@@ -56,6 +56,14 @@ public class StaticCorrectionMapper extends Operation {
      * Number of decimal places to output time shift values with.
      */
     private static final int DECIMALS = 3;
+    /**
+     * RGB level of gray to use at the center of color palette for grid maps.
+     */
+    private static final int GRAY_LEVEL = 200;
+    /**
+     * Fraction of the color palette range (from the center) in which colors are blended toward gray for grid maps.
+     */
+    private static final double GRAY_RANGE_FRACTION = 0.5;
 
     private final Property property;
     /**
@@ -234,6 +242,9 @@ public class StaticCorrectionMapper extends Operation {
 
         // output shellscript
         ScalarMapShellscript.writeCpMaster(outPath.resolve("cp_master.cpt"), cpStyle, forSlides);
+        if (averagingModes.contains(GRID_OF_MEANS) || averagingModes.contains(GRID_OF_RECORDS)) {
+            writeGridCpMaster(outPath.resolve("cp_master.cpt"), outPath.resolve("cp_masterGrid.cpt"));
+        }
         Path scriptPath = outPath.resolve("staticCorrectionMap.sh");
         writeShellscript(scriptPath);
         System.err.println("After this finishes, please enter " + outPath + "/ and run " + scriptPath.getFileName());
@@ -340,6 +351,9 @@ public class StaticCorrectionMapper extends Operation {
             pw.println("#------- Color palette");
             pw.println("MP=" + scale);
             pw.println("gmt makecpt -Ccp_master.cpt -T-$MP/$MP > cp.cpt");
+            if (averagingModes.contains(GRID_OF_MEANS) || averagingModes.contains(GRID_OF_RECORDS)) {
+                pw.println("gmt makecpt -Ccp_masterGrid.cpt -T-$MP/$MP > cp_grid.cpt");
+            }
             pw.println("");
 
             // grids
@@ -362,25 +376,81 @@ public class StaticCorrectionMapper extends Operation {
                     String nameRoot = nameRootFor(typeName, mode);
                     pw.println("#------- " + nameRoot + "Map");
                     pw.println("gmt begin " + nameRoot + "Map eps,pdf,png");
+                    // grid maps use color palette that is gray near the center
+                    String cpFileName = (mode == MEAN_FOR_EACH) ? "cp.cpt" : "cp_grid.cpt";
                     if (mode == MEAN_FOR_EACH) {
                         String symbol = typeName.equals("event") ? "-Sa0.4" : "-Si0.3";
                         pw.println("gmt pscoast -Ggray90 -Wthinnest,gray50 $B -BWeSn+t\"" + titleFor(typeName, mode) + "\" $J $R");
                         pw.println("awk '{print $2, $3, $4}' " + nameRoot + ".txt | gmt psxy -: " + symbol + " -Ccp.cpt -Wthinnest");
                     } else {
-                        pw.println("gmt grdimage " + nameRoot + ".grd -Ccp.cpt $B -BWeSn+t\"" + titleFor(typeName, mode) + "\" $J $R");
+                        pw.println("gmt grdimage " + nameRoot + ".grd -C" + cpFileName + " $B -BWeSn+t\"" + titleFor(typeName, mode) + "\" $J $R");
                         pw.println("gmt pscoast -Wthinnest,black -A500");
                     }
-                    pw.println("gmt psscale -Ccp.cpt -DJCB+w" + scaleWidth + "/0.6+o0/1c+h+e -B$MP+l\"Time shift (s)\"");
+                    pw.println("gmt psscale -C" + cpFileName + " -DJCB+w" + scaleWidth + "/0.6+o0/1c+h+e -B$MP+l\"Time shift (s)\"");
                     pw.println("gmt end");
                     pw.println("");
                 }
             }
 
             pw.println("#-------- Clear");
-            pw.println("rm -rf cp.cpt gmt.conf gmt.history");
+            pw.println("rm -rf cp.cpt cp_grid.cpt gmt.conf gmt.history");
             pw.println("echo \"Done!\"");
         }
         scriptPath.toFile().setExecutable(true);
+    }
+
+    /**
+     * Creates a master color palette for grid maps from an existing master color palette,
+     * where colors near the center are blended toward gray so that they can be distinguished from the white background.
+     * The blending weight is 1 at the center and decreases linearly to 0
+     * at {@value #GRAY_RANGE_FRACTION} of the maximum absolute value in the color palette.
+     * Each color slice is blended based on the value at its midpoint, so that slices with a uniform color remain uniform.
+     * @param masterPath (Path) Input master color palette file.
+     * @param outputPath (Path) Output color palette file.
+     * @throws IOException
+     */
+    private static void writeGridCpMaster(Path masterPath, Path outputPath) throws IOException {
+        List<String> masterLines = Files.readAllLines(masterPath);
+
+        // find maximum absolute value in color palette
+        double maxAbsValue = 0;
+        for (String line : masterLines) {
+            String[] parts = line.trim().split("\\s+");
+            if (parts.length != 8) continue;
+            maxAbsValue = Math.max(maxAbsValue, Math.abs(Double.parseDouble(parts[0])));
+            maxAbsValue = Math.max(maxAbsValue, Math.abs(Double.parseDouble(parts[4])));
+        }
+        double grayRange = maxAbsValue * GRAY_RANGE_FRACTION;
+
+        List<String> lines = new ArrayList<>();
+        for (String line : masterLines) {
+            String[] parts = line.trim().split("\\s+");
+            // keep B, F, and N lines as they are
+            if (parts.length != 8) {
+                lines.add(line);
+                continue;
+            }
+            double midValue = (Double.parseDouble(parts[0]) + Double.parseDouble(parts[4])) / 2;
+            double weight = Math.max(0, 1 - Math.abs(midValue) / grayRange);
+            lines.add(parts[0] + " " + blendToGray(parts, 1, weight) + "  " + parts[4] + " " + blendToGray(parts, 5, weight));
+        }
+        Files.write(outputPath, lines);
+    }
+
+    /**
+     * Blends an RGB color toward gray.
+     * @param parts (String[]) Parts of a color palette line.
+     * @param start (int) Index of the R value in parts.
+     * @param weight (double) Weight of gray; [0:1].
+     * @return (String) Blended color in the form "R G B".
+     */
+    private static String blendToGray(String[] parts, int start, double weight) {
+        String[] rgb = new String[3];
+        for (int i = 0; i < 3; i++) {
+            double value = (1 - weight) * Double.parseDouble(parts[start + i]) + weight * GRAY_LEVEL;
+            rgb[i] = String.valueOf(Math.round(value));
+        }
+        return String.join(" ", rgb);
     }
 
     private static String nameRootFor(String typeName, int mode) {
@@ -397,13 +467,15 @@ public class StaticCorrectionMapper extends Operation {
     }
 
     private static String titleFor(String typeName, int mode) {
+        // use "station" instead of "observer" in titles
+        String displayName = typeName.equals("observer") ? "station" : typeName;
         switch (mode) {
         case MEAN_FOR_EACH:
-            return "Mean time shift for each " + typeName;
+            return "Mean time shift for each " + displayName;
         case GRID_OF_MEANS:
-            return "Grid average of means for each " + typeName;
+            return "Grid average of means for each " + displayName;
         case GRID_OF_RECORDS:
-            return "Grid average of records at " + typeName + "s";
+            return "Grid average of records at " + displayName + "s";
         default:
             throw new IllegalArgumentException("Unknown averaging mode " + mode);
         }
