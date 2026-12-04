@@ -50,6 +50,7 @@ import io.github.kensuke1984.kibrary.visual.map.PartialsMapMovieMaker;
 import io.github.kensuke1984.kibrary.visual.map.RaypathMapper;
 import io.github.kensuke1984.kibrary.visual.map.ScalarMapper;
 import io.github.kensuke1984.kibrary.visual.map.SensitivityKernelMapper3D;
+import io.github.kensuke1984.kibrary.visual.map.StaticCorrectionMapper;
 import io.github.kensuke1984.kibrary.visual.plot.BasicBinnedStackCreator;
 import io.github.kensuke1984.kibrary.visual.plot.BasicRecordSectionCreator;
 import io.github.kensuke1984.kibrary.visual.plot.BasicWaveformPlotter;
@@ -114,9 +115,10 @@ enum Manhattan {
     DataSelection(33, DataSelection.class),
     SourceWaveletMaker(34, SourceWaveletMaker.class),
     ObayashiStaticCorrection(35, ObayashiStaticCorrection.class),
-    TimeWindowMerge(37, TimeWindowMerge.class),
-    StaticCorrectionMerge(38, StaticCorrectionMerge.class),
-    StaticCorrectionForger(39, StaticCorrectionForger.class),
+    TimeWindowMerge(36, TimeWindowMerge.class),
+    StaticCorrectionMerge(37, StaticCorrectionMerge.class),
+    StaticCorrectionForger(38, StaticCorrectionForger.class),
+    StaticCorrectionMapper(39, StaticCorrectionMapper.class),
     // Compiled 40
     ActualWaveformCompiler(40, ActualWaveformCompiler.class),
     BasicIDMerge(41, BasicIDMerge.class),
