@@ -157,7 +157,7 @@ public class StaticCorrectionMapper extends Operation {
             pw.println("#mapProjectionCode ");
             pw.println("##(boolean) Whether to enlarge labels in the figure to use for slides. (true)");
             pw.println("#forSlides ");
-            pw.println("##(double) Range of time shift color scale [s]; (0:). (5)");
+            pw.println("##(double) Range of time shift color scale [s]; (0:). (10)");
             pw.println("#scale ");
             pw.println("##Style of color palette, from {0: red-turquoise, 1: orange-skyblue, 2: red-purple}. (1)");
             pw.println("#cpStyle ");
@@ -197,7 +197,7 @@ public class StaticCorrectionMapper extends Operation {
         if (property.containsKey("mapRegion")) mapRegion = property.parseString("mapRegion", null);
         mapProjectionCode = property.parseString("mapProjectionCode", "Q20");
         forSlides = property.parseBoolean("forSlides", "true");
-        scale = property.parseDouble("scale", "5");
+        scale = property.parseDouble("scale", "10");
         if (scale <= 0) throw new IllegalArgumentException("scale " + scale + " is invalid; must be positive");
         cpStyle = property.parseInt("cpStyle", "1");
         if (cpStyle < 0 || 2 < cpStyle) throw new IllegalArgumentException("cpStyle " + cpStyle + " is invalid; must be from {0, 1, 2}");
@@ -386,7 +386,7 @@ public class StaticCorrectionMapper extends Operation {
                         pw.println("gmt grdimage " + nameRoot + ".grd -C" + cpFileName + " $B -BWeSn+t\"" + titleFor(typeName, mode) + "\" $J $R");
                         pw.println("gmt pscoast -Wthinnest,black -A500");
                     }
-                    pw.println("gmt psscale -C" + cpFileName + " -DJCB+w" + scaleWidth + "/0.6+o0/1c+h+e -B$MP+l\"Time shift (s)\"");
+                    pw.println("gmt psscale -C" + cpFileName + " -DJCB+w" + scaleWidth + "/0.6+o0/2c+h+e -B$MP+l\"Time shift (s)\"");
                     pw.println("gmt end");
                     pw.println("");
                 }
