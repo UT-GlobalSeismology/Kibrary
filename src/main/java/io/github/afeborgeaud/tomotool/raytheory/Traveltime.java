@@ -38,6 +38,21 @@ public class Traveltime {
      */
     private boolean ignoreCMBElevation;
 
+    /**
+     * Lower limit of radius [km] of the range in which the effect of mantle velocity is integrated.
+     */
+    private double lowerRadius = Double.NEGATIVE_INFINITY;
+
+    /**
+     * Upper limit of radius [km] of the range in which the effect of mantle velocity is integrated.
+     */
+    private double upperRadius = Double.POSITIVE_INFINITY;
+
+    /**
+     * PREM structure used to compute the travel time in PREM.
+     */
+    private PolynomialStructure_old premStructure = PolynomialStructure_old.ISO_PREM;
+
     public Traveltime(List<RaypathInformation> raypathInformations, String modelName, Seismic3Dmodel seismic3Dmodel, String phaseList) {
         this.raypathInformations = raypathInformations;
         this.modelName = modelName;
@@ -217,14 +232,14 @@ public class Traveltime {
             else {
                 times[0] = -l / seismic3Dmodel.getVs(loc.getR()) * seismic3Dmodel.getdlnVs(loc);
                 times[1] = l / seismic3Dmodel.getVs(loc.getR());
-                times[2] = l / PolynomialStructure_old.ISO_PREM.getVshAt(loc.getR());
+                times[2] = l / premStructure.getVshAt(loc.getR());
             }
         }
         else if (phaseName.equals("P") || phaseName.equals("PcP") || phaseName.equals("PKP") || phaseName.equals("PKKP") || phaseName.equals("PKKKP") || phaseName.equals("PKKKKP")
                 || phaseName.equals("PKPm") || phaseName.equals("PKKPm") || phaseName.equals("PKKKPm") || phaseName.equals("PKKKKPm")) {
             times[0] = -l / seismic3Dmodel.getVp(loc.getR()) * seismic3Dmodel.getdlnVp(loc);
             times[1] = l / seismic3Dmodel.getVp(loc.getR());
-            times[2] = l / PolynomialStructure_old.ISO_PREM.getVphAt(loc.getR());
+            times[2] = l / premStructure.getVphAt(loc.getR());
         }
         else
             throw new RuntimeException("Phase not implemented yet " + phaseName);
@@ -252,12 +267,12 @@ public class Traveltime {
             if (r1 < 3480. && r1 >= 1221.5) {
                 times[0] = -l / (seismic3Dmodel.getVp(r1) + seismic3Dmodel.getVp(r2)) * (seismic3Dmodel.getdlnVp(loc1.toFullPosition(r1)) + seismic3Dmodel.getdlnVp(loc2.toFullPosition(r2)));
                 times[1] = 2 * l / (seismic3Dmodel.getVp(r1) + seismic3Dmodel.getVp(r2));
-                times[2] = 2 * l / (PolynomialStructure_old.ISO_PREM.getVphAt(r1) + PolynomialStructure_old.ISO_PREM.getVphAt(r2));
+                times[2] = 2 * l / (premStructure.getVphAt(r1) + premStructure.getVphAt(r2));
             }
             else {
                 times[0] = -l / (seismic3Dmodel.getVs(r1) + seismic3Dmodel.getVs(r2)) * (seismic3Dmodel.getdlnVs(loc1.toFullPosition(r1)) + seismic3Dmodel.getdlnVs(loc2.toFullPosition(r2)));
                 times[1] = 2 * l / (seismic3Dmodel.getVs(r1) + seismic3Dmodel.getVs(r2));
-                times[2] = 2 * l / (PolynomialStructure_old.ISO_PREM.getVshAt(r1) + PolynomialStructure_old.ISO_PREM.getVshAt(r2));
+                times[2] = 2 * l / (premStructure.getVshAt(r1) + premStructure.getVshAt(r2));
             }
         }
         else if (phaseName.equals("PcS")) {
@@ -277,12 +292,12 @@ public class Traveltime {
             if (r1 < r2) {
                 times[0] = -l / (seismic3Dmodel.getVp(r1) + seismic3Dmodel.getVp(r2)) * (seismic3Dmodel.getdlnVp(loc1.toFullPosition(r1)) + seismic3Dmodel.getdlnVp(loc2.toFullPosition(r2)));
                 times[1] = 2 * l / (seismic3Dmodel.getVp(r1) + seismic3Dmodel.getVp(r2));
-                times[2] = 2 * l / (PolynomialStructure_old.ISO_PREM.getVphAt(r1) + PolynomialStructure_old.ISO_PREM.getVphAt(r2));
+                times[2] = 2 * l / (premStructure.getVphAt(r1) + premStructure.getVphAt(r2));
             }
             else {
                 times[0] = -l / (seismic3Dmodel.getVs(r1) + seismic3Dmodel.getVs(r2)) * (seismic3Dmodel.getdlnVs(loc1.toFullPosition(r1)) + seismic3Dmodel.getdlnVs(loc2.toFullPosition(r2)));
                 times[1] = 2 * l / (seismic3Dmodel.getVs(r1) + seismic3Dmodel.getVs(r2));
-                times[2] = 2 * l / (PolynomialStructure_old.ISO_PREM.getVshAt(r1) + PolynomialStructure_old.ISO_PREM.getVshAt(r2));
+                times[2] = 2 * l / (premStructure.getVshAt(r1) + premStructure.getVshAt(r2));
             }
         }
         else if (phaseName.equals("P") || phaseName.equals("PcP") || phaseName.equals("PKP") || phaseName.equals("PKKP") || phaseName.equals("PKKKP") || phaseName.equals("PKKKKP")
@@ -299,11 +314,34 @@ public class Traveltime {
             }
             times[0] = -l / (seismic3Dmodel.getVp(r1) + seismic3Dmodel.getVp(r2)) * (seismic3Dmodel.getdlnVp(loc1.toFullPosition(r1)) + seismic3Dmodel.getdlnVp(loc2.toFullPosition(r2)));
             times[1] = 2 * l / (seismic3Dmodel.getVp(r1) + seismic3Dmodel.getVp(r2));
-            times[2] = 2 * l / (PolynomialStructure_old.ISO_PREM.getVphAt(r1) + PolynomialStructure_old.ISO_PREM.getVphAt(r2));
+            times[2] = 2 * l / (premStructure.getVphAt(r1) + premStructure.getVphAt(r2));
         }
         else
             throw new RuntimeException("Phase not implemented yet " + phaseName);
+
+        double fraction = computeFractionInRadiusRange(loc1.getR(), loc2.getR());
+        if (fraction != 1.) {
+            for (int i = 0; i < times.length; i++)
+                times[i] *= fraction;
+        }
         return times;
+    }
+
+    /**
+     * Compute the fraction of a ray segment that lies within [lowerRadius:upperRadius].
+     * The radius is assumed to change linearly along the segment.
+     * @param radius1 (double) Radius [km] of one end of the segment.
+     * @param radius2 (double) Radius [km] of the other end of the segment.
+     * @return (double) Fraction of the segment within the range, in [0:1].
+     * @since 2026/12/8
+     * @author AI by otsuru
+     */
+    private double computeFractionInRadiusRange(double radius1, double radius2) {
+        double low = Math.min(radius1, radius2);
+        double high = Math.max(radius1, radius2);
+        if (low >= lowerRadius && high <= upperRadius) return 1.;
+        if (high <= lowerRadius || low >= upperRadius) return 0.;
+        return (Math.min(high, upperRadius) - Math.max(low, lowerRadius)) / (high - low);
     }
 
     private double[] add(double[] d1, double[] d2) {
@@ -335,5 +373,36 @@ public class Traveltime {
 
     public void setIgnoreCMBElevation(boolean value) {
         ignoreCMBElevation = value;
+    }
+
+    /**
+     * Set the range of radius in which the effect of mantle velocity is integrated.
+     * All of the perturbation, the travel time in the reference model of the 3D model, and the travel time in PREM
+     * are integrated only within this range.
+     * This does not affect the effect of CMB elevation.
+     * By default, the whole raypath is used.
+     * @param lowerRadius (double) Lower limit of radius [km].
+     * @param upperRadius (double) Upper limit of radius [km].
+     * @since 2026/12/8
+     * @author AI by otsuru
+     */
+    public void setIntegrationRadiusRange(double lowerRadius, double upperRadius) {
+        if (lowerRadius > upperRadius)
+            throw new IllegalArgumentException("lowerRadius must not exceed upperRadius: " + lowerRadius + " " + upperRadius);
+        this.lowerRadius = lowerRadius;
+        this.upperRadius = upperRadius;
+    }
+
+    /**
+     * Set whether to use transversely isotropic PREM instead of isotropic PREM to compute the travel time in PREM.
+     * When true, Vsh and Vph of transversely isotropic PREM are used for S and P waves, respectively.
+     * This does not affect the raypath, which is computed by TauP, nor the perturbation.
+     * By default, isotropic PREM is used.
+     * @param value (boolean) Whether to use transversely isotropic PREM.
+     * @since 2026/12/8
+     * @author AI by otsuru
+     */
+    public void setUseAnisotropicPREM(boolean value) {
+        premStructure = value ? PolynomialStructure_old.PREM : PolynomialStructure_old.ISO_PREM;
     }
 }

@@ -82,19 +82,44 @@ public class SingleRayCorrection{
      * Information of bounce points
      */
     private Set<String> bounces = new HashSet<>();
+    /**
+     * Minimum radius [km] of the range in which travel time is integrated.
+     */
+    private double rmin;
+    /**
+     * Maximum radius [km] of the range in which travel time is integrated.
+     * <p>
+     * Caution on the crust: when the range includes the crust (e.g. rmax = 6371),
+     * the correction value contains effects that are not physically meaningful.
+     * <ul>
+     * <li> The crust of the reference model of the 3D model differs from that of PREM
+     * (e.g. RefSEMUCB has a smooth crust with Moho at about 28 km depth, while PREM has Moho at 24.4 km depth),
+     * so the difference of the reference travel times in the crust (roughly 0.5 s per crossing) is included.</li>
+     * <li> The 3D model may not be defined in the crust (e.g. SEMUCBWM1 is defined only below 40 km depth,
+     * and the value at 40 km depth is used above it), so the perturbation in the crust is not reliable.</li>
+     * </ul>
+     * To avoid these, set rmax below the crust, e.g. 6331 (40 km depth) or 6346.6 (Moho of PREM).
+     */
+    private double rmax;
 
     public static void main(String[] args) throws IOException {
 
-        if(args.length != 3) {
+        if(args.length < 3 || 5 < args.length) {
             System.err.println("USAGE:");
-            System.err.println("timewindow file path, 3Dmodel, phase");
-            System.err.println("Choose 3Dmodel from semucb, s40rts");
+            System.err.println("timewindow file path, 3Dmodel, phase, [rmin], [rmax]");
+            System.err.println("Choose 3Dmodel from semucb, s20rts");
             System.err.println("Choose phase from S, P");
+            System.err.println("rmin: minimum radius [km] of the range in which travel time is integrated (default: 6011)");
+            System.err.println("rmax: maximum radius [km] of the range in which travel time is integrated (default: 6371)");
+            System.err.println("  Caution: if the range includes the crust, the correction is affected by crustal differences");
+            System.err.println("  between the reference model of the 3D model and PREM. Consider rmax = 6331 or 6346.6.");
         } else {
             long startTime = System.nanoTime();
             System.err.println(SingleRayCorrection.class.getName() + " is going...");
 
-            SingleRayCorrection src = new SingleRayCorrection(Paths.get(args[0]), args[1].trim(), args[2].trim());
+            double rmin = (args.length >= 4) ? Double.parseDouble(args[3].trim()) : 6011.;
+            double rmax = (args.length >= 5) ? Double.parseDouble(args[4].trim()) : 6371.;
+            SingleRayCorrection src = new SingleRayCorrection(Paths.get(args[0]), args[1].trim(), args[2].trim(), rmin, rmax);
 
             src.run();
 
@@ -103,9 +128,26 @@ public class SingleRayCorrection{
     }
 
     public SingleRayCorrection(Path inputPath, String threedModel, String phase) throws IOException {
+        this(inputPath, threedModel, phase, 6011., 6371.);
+    }
+
+    /**
+     * @param inputPath (Path) Input timewindow file.
+     * @param threedModel (String) Name of 3D model.
+     * @param phase (String) Phase name.
+     * @param rmin (double) Minimum radius [km] of the range in which travel time is integrated.
+     * @param rmax (double) Maximum radius [km] of the range in which travel time is integrated.
+     *          See the caution on the crust in the description of the field rmax.
+     * @throws IOException
+     * @since 2026/12/8
+     * @author AI by otsuru
+     */
+    public SingleRayCorrection(Path inputPath, String threedModel, String phase, double rmin, double rmax) throws IOException {
         this.inputPath = inputPath;
         this.threeDmodel = threedModel;
         this.phaseName = phase;
+        this.rmin = rmin;
+        this.rmax = rmax;
 
         set();
     }
@@ -124,7 +166,6 @@ public class SingleRayCorrection{
         default:
             throw new RuntimeException("Error: 3D model " + threeDmodel + " not implemented yet");
         }
-        seismic3Dmodel.setTruncationRange(6011., 6371.); // TODO
 
         switch (phaseName) {
         case "S" :
@@ -188,13 +229,15 @@ public class SingleRayCorrection{
 
         traveltimetool.setIgnoreMantle(false);
         traveltimetool.setIgnoreCMBElevation(true);
+        traveltimetool.setIntegrationRadiusRange(rmin, rmax);
+        traveltimetool.setUseAnisotropicPREM(true);
         traveltimetool.run();
 
         List<List<TraveltimeData>> ttData = traveltimetool.getMeasurements();
 
 //        List<TraveltimeData> ttData_direct = new ArrayList<>();
 
-        for(List<TraveltimeData> record : ttData) {
+        for (List<TraveltimeData> record : ttData) {
             Set<String> phases = record.stream().map(p -> p.getPhaseName()).collect(Collectors.toSet());
             if(phaseName.equals("P") && !(phases.contains("P"))) continue;
             if(phaseName.equals("S") && !(phases.contains("S"))) continue;
@@ -202,17 +245,19 @@ public class SingleRayCorrection{
             TraveltimeData ttdDir = null;
             TraveltimeData ttd = null;
             for (int i = 0; i < record.size(); i++) {
-                if(ttd.getPhaseName().equals(phaseName)) {
-                    ttd = record.get(i);
-                    if (i == 0) ttdDir = ttd;
-                    else if(ttd.getAbsoluteTraveltimePREM() < ttdDir.getAbsoluteTraveltimePREM()) ttdDir = ttd;
+                ttd = record.get(i);
+                if (ttd.getPhaseName().equals(phaseName)) {
+                    if (ttdDir == null) ttdDir = ttd;
+                    else if (ttd.getAbsoluteTraveltimePREM() < ttdDir.getAbsoluteTraveltimePREM()) ttdDir = ttd;
 //                      ttData_direct.add(ttd);
                 }
             }
-            double shift = ttdDir.getTraveltimePerturbationToPREM();
+            // timeShift is defined as (synthetic - observed) arrival time, where synthetic is computed for PREM
+            // and observed is assumed to follow the 3-D model.
+            double shift = -ttdDir.getTraveltimePerturbationToPREM();
 
             StaticCorrectionData correction = new StaticCorrectionData(ttdDir.getObserver(), ttdDir.getGlobalCMTID()
-                    , window.getComponent(), 0., shift, 1., phase);
+                    , window.getComponent(), window.getStartTime(), shift, 1., phase);
             corrections.add(correction);
         }
     }
