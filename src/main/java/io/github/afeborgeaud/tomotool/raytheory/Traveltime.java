@@ -8,8 +8,12 @@ import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import io.github.afeborgeaud.tomotool.raytheory.TauPUtils.Ray;
+import io.github.afeborgeaud.tomotool.topoModel.CRUST1;
 import io.github.afeborgeaud.tomotool.topoModel.Seismic3Dmodel;
+import io.github.kensuke1984.kibrary.math.geometry.XYZ;
+import io.github.kensuke1984.kibrary.util.MathAid;
 import io.github.kensuke1984.kibrary.util.earth.FullPosition;
+import io.github.kensuke1984.kibrary.util.earth.HorizontalPosition;
 import io.github.kensuke1984.kibrary.util.earth.PolynomialStructure_old;
 
 public class Traveltime {
@@ -52,6 +56,21 @@ public class Traveltime {
      * PREM structure used to compute the travel time in PREM.
      */
     private PolynomialStructure_old premStructure = PolynomialStructure_old.ISO_PREM;
+
+    /**
+     * Whether to compute the perturbation exactly, instead of using the first-order approximation.
+     */
+    private boolean useExactPerturbation = false;
+
+    /**
+     * Maximum length [km] of ray segments used in the integration. Not used when it is not positive.
+     */
+    private double maxSegmentLength = 0.;
+
+    /**
+     * Model used to obtain the elevation of observers. Elevation is not considered when this is null.
+     */
+    private CRUST1 elevationModel = null;
 
     public Traveltime(List<RaypathInformation> raypathInformations, String modelName, Seismic3Dmodel seismic3Dmodel, String phaseList) {
         this.raypathInformations = raypathInformations;
@@ -148,6 +167,8 @@ public class Traveltime {
                     if (raypath != null)
                         if (addPoint) {
                             traveltimes = add(traveltimes, calculateV(raypath, phaseName));
+                            if (elevationModel != null && upperRadius >= TauPUtils.earth_radius)
+                                traveltimes = add(traveltimes, calculateElevationV(raypath, phaseName, raypathInformation.getObserverPosition()));
                         }
                 }
 
@@ -210,13 +231,129 @@ public class Traveltime {
     private double[] calculateV(FullPosition[] raypath, String phaseName) {
         double[] traveltime = new double[3];
         double d0 = raypath[0].computeStraightDistance(raypath[1]);
-        traveltime = add(traveltime, calculateOnePointV(d0, raypath[0], raypath[1], phaseName));
+        traveltime = add(traveltime, calculateSegmentV(d0, raypath[0], raypath[1], phaseName));
         for (int i = 1; i < raypath.length - 1; i++) {
             d0 = raypath[i].computeStraightDistanceGeographical(raypath[i+1]);
-            traveltime = add(traveltime, calculateOnePointV(d0, raypath[i], raypath[i+1], phaseName));
+            traveltime = add(traveltime, calculateSegmentV(d0, raypath[i], raypath[i+1], phaseName));
         }
 
         return traveltime;
+    }
+
+    /**
+     * Compute travel times for a ray segment.
+     * When maxSegmentLength is set and the segment is longer than it, the segment is divided into equal parts.
+     * @param l (double) Length [km] of the segment.
+     * @param loc1 ({@link FullPosition}) One end of the segment.
+     * @param loc2 ({@link FullPosition}) The other end of the segment.
+     * @param phaseName (String) Phase name.
+     * @return (double[]) Travel times, in the same format as {@link #calculateOnePointV(double, FullPosition, FullPosition, String)}.
+     * @since 2026/12/9
+     * @author AI by otsuru
+     */
+    private double[] calculateSegmentV(double l, FullPosition loc1, FullPosition loc2, String phaseName) {
+        if (maxSegmentLength <= 0. || l <= maxSegmentLength)
+            return calculateOnePointV(l, loc1, loc2, phaseName);
+
+        int n = (int) MathAid.ceil(l / maxSegmentLength);
+        XYZ xyz1 = loc1.toXYZ();
+        XYZ xyz2 = loc2.toXYZ();
+        double[] times = new double[3];
+        FullPosition start = loc1;
+        for (int k = 1; k <= n; k++) {
+            FullPosition end;
+            if (k == n) {
+                end = loc2;
+            } else {
+                double f = (double) k / n;
+                end = new XYZ(xyz1.getX() + f * (xyz2.getX() - xyz1.getX()), xyz1.getY() + f * (xyz2.getY() - xyz1.getY()),
+                        xyz1.getZ() + f * (xyz2.getZ() - xyz1.getZ())).toLocation();
+            }
+            times = add(times, calculateOnePointV(l / n, start, end, phaseName));
+            start = end;
+        }
+        return times;
+    }
+
+    /**
+     * Compute travel times for the part of the raypath above sea level beneath the observer.
+     * The path is extended upward from the surface point of the raypath along the direction of its last segment.
+     * The velocity there is assumed to be the same as that just below sea level beneath the observer.
+     * This part does not exist in PREM, so the travel time in PREM is 0.
+     * @param raypath ({@link FullPosition}[]) Raypath from the source to the observer.
+     * @param phaseName (String) Phase name.
+     * @param observerPosition ({@link HorizontalPosition}) Position of the observer.
+     * @return (double[]) Travel times, in the same format as {@link #calculateOnePointV(double, FullPosition, FullPosition, String)}.
+     * @since 2026/12/9
+     * @author AI by otsuru
+     */
+    private double[] calculateElevationV(FullPosition[] raypath, String phaseName, HorizontalPosition observerPosition) {
+        double[] times = new double[3];
+        double elevation = elevationModel.getElevation(observerPosition);
+        if (elevation <= 0. || raypath.length < 2)
+            return times;
+
+        // cosine of the incidence angle at the surface, estimated from the last segment of the raypath
+        XYZ xyz1 = raypath[raypath.length - 2].toXYZ();
+        XYZ xyz2 = raypath[raypath.length - 1].toXYZ();
+        double dx = xyz2.getX() - xyz1.getX();
+        double dy = xyz2.getY() - xyz1.getY();
+        double dz = xyz2.getZ() - xyz1.getZ();
+        double radius = Math.sqrt(xyz2.getX() * xyz2.getX() + xyz2.getY() * xyz2.getY() + xyz2.getZ() * xyz2.getZ());
+        double cosIncidence = (dx * xyz2.getX() + dy * xyz2.getY() + dz * xyz2.getZ()) / (Math.sqrt(dx * dx + dy * dy + dz * dz) * radius);
+        if (Math.abs(radius - TauPUtils.earth_radius) > 1e-3 || !(cosIncidence > 0.)) {
+            System.err.println("!! Raypath does not end upward at the surface, skipping elevation: " + phaseName + " " + observerPosition);
+            return times;
+        }
+        double l = elevation / cosIncidence;
+
+        double r = TauPUtils.earth_radius - 1e-7;
+        FullPosition loc = observerPosition.toFullPosition(r);
+        double v, dlnV;
+        if (arrivesAsSWave(phaseName)) {
+            v = seismic3Dmodel.getVs(r);
+            dlnV = seismic3Dmodel.getdlnVs(loc);
+        } else {
+            v = seismic3Dmodel.getVp(r);
+            dlnV = seismic3Dmodel.getdlnVp(loc);
+        }
+        times[0] = computePerturbation(l, v, v, dlnV, dlnV);
+        times[1] = l / v;
+        times[2] = 0.;
+        return times;
+    }
+
+    /**
+     * Judge whether a phase arrives at the observer as an S wave, judging from the last letter of its name.
+     * A trailing "m", which denotes a major arc phase, is ignored.
+     * @param phaseName (String) Phase name.
+     * @return (boolean) Whether the phase arrives as an S wave.
+     * @since 2026/12/9
+     * @author AI by otsuru
+     */
+    private static boolean arrivesAsSWave(String phaseName) {
+        String name = phaseName.endsWith("m") ? phaseName.substring(0, phaseName.length() - 1) : phaseName;
+        return name.endsWith("S");
+    }
+
+    /**
+     * Compute the travel time perturbation for a ray segment.
+     * By default, the first-order approximation -l * (dlnV1 + dlnV2) / (v1 + v2) is used.
+     * When useExactPerturbation is true, 2l / (v1 (1+dlnV1) + v2 (1+dlnV2)) - 2l / (v1 + v2) is used.
+     * @param l (double) Length [km] of the segment.
+     * @param v1 (double) Reference velocity [km/s] at one end.
+     * @param v2 (double) Reference velocity [km/s] at the other end.
+     * @param dlnV1 (double) Perturbation at one end.
+     * @param dlnV2 (double) Perturbation at the other end.
+     * @return (double) Travel time perturbation [s].
+     * @since 2026/12/9
+     * @author AI by otsuru
+     */
+    private double computePerturbation(double l, double v1, double v2, double dlnV1, double dlnV2) {
+        if (useExactPerturbation)
+            return 2 * l / (v1 * (1 + dlnV1) + v2 * (1 + dlnV2)) - 2 * l / (v1 + v2);
+        else
+            return -l / (v1 + v2) * (dlnV1 + dlnV2);
     }
 
 
@@ -265,12 +402,14 @@ public class Traveltime {
             if (loc2.getR() >= 3480 && r2 < 3480) r2 = 3480;
             //
             if (r1 < 3480. && r1 >= 1221.5) {
-                times[0] = -l / (seismic3Dmodel.getVp(r1) + seismic3Dmodel.getVp(r2)) * (seismic3Dmodel.getdlnVp(loc1.toFullPosition(r1)) + seismic3Dmodel.getdlnVp(loc2.toFullPosition(r2)));
+                times[0] = computePerturbation(l, seismic3Dmodel.getVp(r1), seismic3Dmodel.getVp(r2),
+                        seismic3Dmodel.getdlnVp(loc1.toFullPosition(r1)), seismic3Dmodel.getdlnVp(loc2.toFullPosition(r2)));
                 times[1] = 2 * l / (seismic3Dmodel.getVp(r1) + seismic3Dmodel.getVp(r2));
                 times[2] = 2 * l / (premStructure.getVphAt(r1) + premStructure.getVphAt(r2));
             }
             else {
-                times[0] = -l / (seismic3Dmodel.getVs(r1) + seismic3Dmodel.getVs(r2)) * (seismic3Dmodel.getdlnVs(loc1.toFullPosition(r1)) + seismic3Dmodel.getdlnVs(loc2.toFullPosition(r2)));
+                times[0] = computePerturbation(l, seismic3Dmodel.getVs(r1), seismic3Dmodel.getVs(r2),
+                        seismic3Dmodel.getdlnVs(loc1.toFullPosition(r1)), seismic3Dmodel.getdlnVs(loc2.toFullPosition(r2)));
                 times[1] = 2 * l / (seismic3Dmodel.getVs(r1) + seismic3Dmodel.getVs(r2));
                 times[2] = 2 * l / (premStructure.getVshAt(r1) + premStructure.getVshAt(r2));
             }
@@ -290,12 +429,14 @@ public class Traveltime {
             if (loc2.getR() >= 3480 && r2 < 3480) r2 = 3480;
             //
             if (r1 < r2) {
-                times[0] = -l / (seismic3Dmodel.getVp(r1) + seismic3Dmodel.getVp(r2)) * (seismic3Dmodel.getdlnVp(loc1.toFullPosition(r1)) + seismic3Dmodel.getdlnVp(loc2.toFullPosition(r2)));
+                times[0] = computePerturbation(l, seismic3Dmodel.getVp(r1), seismic3Dmodel.getVp(r2),
+                        seismic3Dmodel.getdlnVp(loc1.toFullPosition(r1)), seismic3Dmodel.getdlnVp(loc2.toFullPosition(r2)));
                 times[1] = 2 * l / (seismic3Dmodel.getVp(r1) + seismic3Dmodel.getVp(r2));
                 times[2] = 2 * l / (premStructure.getVphAt(r1) + premStructure.getVphAt(r2));
             }
             else {
-                times[0] = -l / (seismic3Dmodel.getVs(r1) + seismic3Dmodel.getVs(r2)) * (seismic3Dmodel.getdlnVs(loc1.toFullPosition(r1)) + seismic3Dmodel.getdlnVs(loc2.toFullPosition(r2)));
+                times[0] = computePerturbation(l, seismic3Dmodel.getVs(r1), seismic3Dmodel.getVs(r2),
+                        seismic3Dmodel.getdlnVs(loc1.toFullPosition(r1)), seismic3Dmodel.getdlnVs(loc2.toFullPosition(r2)));
                 times[1] = 2 * l / (seismic3Dmodel.getVs(r1) + seismic3Dmodel.getVs(r2));
                 times[2] = 2 * l / (premStructure.getVshAt(r1) + premStructure.getVshAt(r2));
             }
@@ -312,7 +453,8 @@ public class Traveltime {
                 r1 = loc1.getR() + 1e-5;
                 r2 = loc2.getR() - 1e-5;
             }
-            times[0] = -l / (seismic3Dmodel.getVp(r1) + seismic3Dmodel.getVp(r2)) * (seismic3Dmodel.getdlnVp(loc1.toFullPosition(r1)) + seismic3Dmodel.getdlnVp(loc2.toFullPosition(r2)));
+            times[0] = computePerturbation(l, seismic3Dmodel.getVp(r1), seismic3Dmodel.getVp(r2),
+                        seismic3Dmodel.getdlnVp(loc1.toFullPosition(r1)), seismic3Dmodel.getdlnVp(loc2.toFullPosition(r2)));
             times[1] = 2 * l / (seismic3Dmodel.getVp(r1) + seismic3Dmodel.getVp(r2));
             times[2] = 2 * l / (premStructure.getVphAt(r1) + premStructure.getVphAt(r2));
         }
@@ -404,5 +546,46 @@ public class Traveltime {
      */
     public void setUseAnisotropicPREM(boolean value) {
         premStructure = value ? PolynomialStructure_old.PREM : PolynomialStructure_old.ISO_PREM;
+    }
+
+    /**
+     * Set whether to compute the travel time perturbation exactly as the difference of slowness integrals,
+     * instead of using the first-order approximation in the perturbation.
+     * This is necessary when the perturbation is large, e.g. in the crust.
+     * By default, the first-order approximation is used.
+     * @param value (boolean) Whether to compute the perturbation exactly.
+     * @since 2026/12/9
+     * @author AI by otsuru
+     */
+    public void setUseExactPerturbation(boolean value) {
+        useExactPerturbation = value;
+    }
+
+    /**
+     * Set the maximum length of ray segments used in the integration of the effect of mantle velocity.
+     * Segments of the raypath longer than this are divided into equal parts.
+     * This is useful when the model has structures finer than the sampling of the raypath, e.g. crustal layers.
+     * By default (or when a non-positive value is given), segments are not divided.
+     * @param maxSegmentLength (double) Maximum length [km] of ray segments.
+     * @since 2026/12/9
+     * @author AI by otsuru
+     */
+    public void setMaxSegmentLength(double maxSegmentLength) {
+        this.maxSegmentLength = maxSegmentLength;
+    }
+
+    /**
+     * Set the model used to obtain the elevation of observers.
+     * When set, the travel time through the part above sea level beneath each observer is added to
+     * the travel time in the 3D model (not to that in PREM).
+     * The velocity there is assumed to be the same as that of the 3D model just below sea level beneath the observer.
+     * This is applied only when the upper limit of the integration range is at or above the surface of the Earth.
+     * By default (or when null is given), elevation is not considered.
+     * @param elevationModel ({@link CRUST1}) Model used to obtain the elevation of observers.
+     * @since 2026/12/9
+     * @author AI by otsuru
+     */
+    public void setElevationModel(CRUST1 elevationModel) {
+        this.elevationModel = elevationModel;
     }
 }

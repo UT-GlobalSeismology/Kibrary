@@ -3,6 +3,7 @@ package io.github.kensuke1984.kibrary;
 import java.util.Arrays;
 import org.apache.commons.cli.CommandLine;
 import org.apache.commons.cli.Options;
+import io.github.afeborgeaud.tomotool.raytheory.SingleRayCorrection;
 import io.github.kensuke1984.kibrary.abandon.LobbyCleanup;
 import io.github.kensuke1984.kibrary.abandon.ThreeDPartialCleanup;
 import io.github.kensuke1984.kibrary.archive.UpdateSacDataset;
@@ -84,6 +85,7 @@ enum Brooklyn {
     // Filtered 30
     TimeWindowDataFile(31, TimeWindowDataFile.class),
     StaticCorrectionDataFile(32, StaticCorrectionDataFile.class),
+    SingleRayCorrection(33, SingleRayCorrection.class),
     TimeWindowSubtract(37, TimeWindowSubtract.class),
     // Compiled 40
     BasicIDFile(40, BasicIDFile.class),
