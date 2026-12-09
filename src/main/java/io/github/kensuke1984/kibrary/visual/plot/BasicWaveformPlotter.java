@@ -43,6 +43,8 @@ import io.github.kensuke1984.kibrary.waveform.BasicIDPairUp;
  * Vertical lines of travel times can be displayed if a {@link TravelTimeInformationFile} is set as input.
  * Waveform statistics can be displayed if a {@link DataFeatureListFile} is set as input. {@link DataFeature}s with overlapping time windows are used.
  * <p>
+ * The order of waveforms in each pdf file can be set by listing keys (such as observer, network, latitude, and distance) in order of priority.
+ * <p>
  * Text files of waveform data will be created in event folders under their corresponding basic waveform folders.
  * Output pdf files and their corresponding plt files will be created in event directories under workPath.
  *
@@ -104,6 +106,10 @@ public class BasicWaveformPlotter extends Operation {
      * Whether to export individual files for each component.
      */
     private boolean splitComponents;
+    /**
+     * Comparator to decide the order of waveforms in each plot.
+     */
+    private Comparator<BasicID> sortComparator;
     /**
      * The time length to plot.
      */
@@ -172,6 +178,9 @@ public class BasicWaveformPlotter extends Operation {
             pw.println("#tendEvents ");
             pw.println("##(boolean) Whether to export individual files for each component. (true)");
             pw.println("#splitComponents ");
+            pw.println("##Keys to sort waveforms by, listed using spaces in order of priority, from {obsrv, net, sta, lat, lon, dist, az, component}. (obsrv component)");
+            pw.println("##  Add '-' before a key to sort in descending order (e.g. -lat). Remaining ties are broken by obsrv and component.");
+            pw.println("#sortKeys ");
             pw.println("##(double) Time length of each plot [s]. (150)");
             pw.println("#timeLength ");
             pw.println("##(double) How much to scale up the residual waveform. (1)");
@@ -238,6 +247,11 @@ public class BasicWaveformPlotter extends Operation {
                     .collect(Collectors.toSet());
         }
         splitComponents = property.parseBoolean("splitComponents", "true");
+        String[] sortKeys = property.parseStringArray("sortKeys", "obsrv component");
+        Comparator<BasicID> comparator = comparatorFor(sortKeys[0]);
+        for (int i = 1; i < sortKeys.length; i++) comparator = comparator.thenComparing(comparatorFor(sortKeys[i]));
+        // break remaining ties so that the order is always determined
+        sortComparator = comparator.thenComparing(BasicID::getObserver).thenComparing(BasicID::getSacComponent);
         timeLength = property.parseDouble("timeLength", "150");
         residualScale = property.parseDouble("residualScale", "1");
 
@@ -324,7 +338,7 @@ public class BasicWaveformPlotter extends Operation {
                             .filter(id -> id.getSacComponent().equals(component) && id.getGlobalCMTID().equals(event))
                             .filter(id -> distanceRange.check(id.toDataEntry().computeEpicentralDistanceDeg()))
                             .filter(id -> azimuthRange.check(id.toDataEntry().computeAzimuthDeg()))
-                            .sorted(Comparator.comparing(BasicID::getObserver))
+                            .sorted(sortComparator)
                             .collect(Collectors.toList());
 
                     // Here, generateOutputFilePath() is used in an irregular way, adding the component along with the file extension.
@@ -336,7 +350,7 @@ public class BasicWaveformPlotter extends Operation {
                         .filter(id -> id.getGlobalCMTID().equals(event))
                         .filter(id -> distanceRange.check(id.toDataEntry().computeEpicentralDistanceDeg()))
                         .filter(id -> azimuthRange.check(id.toDataEntry().computeAzimuthDeg()))
-                        .sorted(Comparator.comparing(BasicID::getObserver).thenComparing(BasicID::getSacComponent))
+                        .sorted(sortComparator)
                         .collect(Collectors.toList());
 
                 Path plotPath = DatasetAid.generateOutputFilePath(eventPath, "plot", fileTag, true, dateString, ".plt");
@@ -344,6 +358,51 @@ public class BasicWaveformPlotter extends Operation {
             }
 
         }
+    }
+
+    /**
+     * Gets a comparator of {@link BasicID}s for a sort key.
+     * @param sortKey (String) Sort key, from {obsrv, net, sta, lat, lon, dist, az, component}.
+     *          When this starts with '-', the order is descending.
+     * @return (Comparator) Comparator that sorts {@link BasicID}s in order of the specified key.
+     *
+     * @since 2026/12/9
+     * @author AI by otsuru
+     */
+    private static Comparator<BasicID> comparatorFor(String sortKey) {
+        boolean descending = sortKey.startsWith("-");
+        String key = descending ? sortKey.substring(1) : sortKey;
+
+        Comparator<BasicID> comparator;
+        switch (key) {
+        case "obsrv":
+            comparator = Comparator.comparing(BasicID::getObserver);
+            break;
+        case "net":
+            comparator = Comparator.comparing(id -> id.getObserver().getNetwork());
+            break;
+        case "sta":
+            comparator = Comparator.comparing(id -> id.getObserver().getStation());
+            break;
+        case "lat":
+            comparator = Comparator.comparingDouble(id -> id.getObserver().getPosition().getLatitude());
+            break;
+        case "lon":
+            comparator = Comparator.comparingDouble(id -> id.getObserver().getPosition().getLongitude());
+            break;
+        case "dist":
+            comparator = Comparator.comparingDouble(id -> id.toDataEntry().computeEpicentralDistanceDeg());
+            break;
+        case "az":
+            comparator = Comparator.comparingDouble(id -> id.toDataEntry().computeAzimuthDeg());
+            break;
+        case "component":
+            comparator = Comparator.comparing(BasicID::getSacComponent);
+            break;
+        default:
+            throw new IllegalArgumentException("Invalid sortKey: " + sortKey);
+        }
+        return descending ? comparator.reversed() : comparator;
     }
 
     /**
