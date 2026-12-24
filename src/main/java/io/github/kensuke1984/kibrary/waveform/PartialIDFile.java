@@ -172,19 +172,19 @@ public final class PartialIDFile {
         if (dataSize != nptsTotal * Double.BYTES)
             throw new RuntimeException(dataPath + " is invalid for " + idPath);
 
-        try (BufferedInputStream bis = new BufferedInputStream(Files.newInputStream(dataPath))) {
-            byte[][] bytes = new byte[ids.length][];
-            Arrays.parallelSetAll(bytes, i -> new byte[ids[i].npts * Double.BYTES]);
-            for (int i = 0; i < ids.length; i++)
-                bis.read(bytes[i]);
-            IntStream.range(0, ids.length).parallel().forEach(i -> {
+        try (DataInputStream dis = new DataInputStream(new BufferedInputStream(Files.newInputStream(dataPath)))) {
+            // Read the waveform of each ID one by one, reusing a single byte buffer,
+            // so that the whole data file is not held in memory twice (as bytes and as doubles).
+            int maxNpts = Arrays.stream(ids).mapToInt(PartialID::getNpts).max().orElse(0);
+            byte[] bytes = new byte[maxNpts * Double.BYTES];
+            for (int i = 0; i < ids.length; i++) {
                 PartialID id = ids[i];
-                ByteBuffer bb = ByteBuffer.wrap(bytes[i]);
+                int nBytes = id.npts * Double.BYTES;
+                dis.readFully(bytes, 0, nBytes);
                 double[] data = new double[id.npts];
-                for (int j = 0; j < data.length; j++)
-                    data[j] = bb.getDouble();
+                ByteBuffer.wrap(bytes, 0, nBytes).asDoubleBuffer().get(data);
                 ids[i] = id.withData(data);
-            });
+            }
         }
         System.err.println("\r Waveform data read in " + GadgetAid.toTimeString(System.nanoTime() - t));
         return ids;
